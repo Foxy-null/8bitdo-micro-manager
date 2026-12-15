@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>Micro Manager</Product>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="../assets/micro-blue.png" Link="micro-blue.png" />
+    <Resource Include="../assets/micro-switch.png" Link="micro-switch.png" />
+    <InternalsVisibleTo Include="MicroManager.Tests" />
+  </ItemGroup>
+</Project>

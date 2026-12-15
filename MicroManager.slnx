@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/MicroManager.csproj" />
+  <Project Path="tests/MicroManager.Tests.csproj" />
+</Solution>
