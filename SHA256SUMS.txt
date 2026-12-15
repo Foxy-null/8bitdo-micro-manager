@@ -1,0 +1,10 @@
+262fffda7417d7ac45bc45d0cf1f6fa07d2e2e7dd5dc3b106de4ec7d609b8cbd  MicroManager-v0.1.0-win-x64.exe
+40638fb3e5d41b5131933bed8c70ad645d96e639d6843bcfeeab64e1f4343616  MicroManager-v0.2.0-win-x64.exe
+edd3d72ced8cc0d5227cbb89beb466b92121a40db2f7b8a81c14b44a7da5b0f3  MicroManager-v0.3.0-win-x64.exe
+2fb8c91a5b268cba8942f5b7c0a018a80730a25d0902b66105c6540cba500a6a  MicroManager-v0.3.1-win-x64.exe
+588cb845216c816eff696709588ac6b7404481d0b052cbf1db1704988d155306  MicroManager-v0.4.0-win-x64.exe
+1e3577d78d3c1e49ddbc35e83b53a377cbdb4f07033462fe51c723192668ba36  MicroManager-v0.5.0-win-x64.exe
+987aa21625a3d4e6bd09686da834c7d36d71faa3c0e3bf5ec30da2308446c026  MicroManager-v0.6.0-win-x64.exe
+dd792c445a4a96ece0183bf298cb163d63d5f07d437daebd2c72ed1acf56102f  MicroManager-v0.6.1-win-x64.exe
+2731804e3bd5c11d7a2043810449a4866959c3f41baee0824bd49939b5c36308  MicroManager-v0.6.2-win-x64.exe
+573fbc009a1d9e0544eeb64cb428cb7ca6d013110cea9edecee52a319e2337d9  MicroManager-v0.6.3-win-x64.exe
