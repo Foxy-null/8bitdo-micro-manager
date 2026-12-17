@@ -12,7 +12,8 @@ public partial class MainWindow
     readonly CancellationTokenSource lifetime = new();
     CancellationTokenSource? automatic, keyboardSearch;
     Task? probe;
-    string? settingsId;
+    string? settingsId, retriedWithoutSettings;
+    bool findingKeyboardAlone;
     MicroCandidate? keyboard;
     MicroCandidate[]? keyboardChoices;
     bool paused, modeDismissed, autoPairBlocked, chooseSettings, wrongMode, pairing;
@@ -42,7 +43,7 @@ public partial class MainWindow
     // 1 回の探索・接続または K モード確認が終了してから次の周期へ進む。
     internal async Task CheckConnectionAsync()
     {
-        if (paused || busy || automatic != null) return;
+        if (paused || busy || automatic != null || findingKeyboardAlone) return;
         using var attempt = new CancellationTokenSource();
         automatic = attempt;
         var ct = attempt.Token;
@@ -115,6 +116,7 @@ public partial class MainWindow
     {
         _ = keyboardSearch?.CancelAsync();
         keyboardSearch = null;
+        findingKeyboardAlone = false;
         pairing = false;
     }
 
@@ -130,6 +132,7 @@ public partial class MainWindow
         }
         ct.ThrowIfCancellationRequested();
         keyboard = registered.OrderByDescending(k => k.Connected).ThenByDescending(k => k.Present).FirstOrDefault();
+        if (keyboard != null) retriedWithoutSettings = null;
         RefreshBluetooth();
     }
 
@@ -137,6 +140,7 @@ public partial class MainWindow
     {
         keyboard = target with { Paired = true, CanPair = false };
         autoPairBlocked = false;
+        ModeHint.Visibility = Visibility.Collapsed;
         Notify("キーボードは登録済みです。");
     }
 
@@ -147,8 +151,19 @@ public partial class MainWindow
         {
             await CheckRegistrationAsync(ct);
             if (keyboard?.Present == true || autoPairBlocked || DateTime.UtcNow < nextPairAttempt) return;
-            var found = await FindKeyboardsAsync(new Progress<int>(), ct);
+            bool seen = false;
+            var found = await FindKeyboardsAsync(new Progress<int>(count => seen |= count > 0), ct);
             ct.ThrowIfCancellationRequested();
+            // 80EL への接続中に入力側が消える個体では、一度だけ設定通信を切って列挙し直す。
+            if (seen && found.Length == 0 && session != null && keyboard == null && !busy &&
+                retriedWithoutSettings != settingsId)
+            {
+                retriedWithoutSettings = settingsId;
+                findingKeyboardAlone = true;
+                Disconnect();
+                found = await FindKeyboardsAsync(new Progress<int>(), ct);
+                ct.ThrowIfCancellationRequested();
+            }
             if (found.Length > 1 && found.Any(CanAdd))
             {
                 keyboardChoices = found;
@@ -190,6 +205,7 @@ public partial class MainWindow
             if (keyboardSearch == search)
             {
                 keyboardSearch = null;
+                findingKeyboardAlone = false;
                 pairing = false;
                 RefreshBluetooth();
             }

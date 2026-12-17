@@ -41,12 +41,16 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
     {
         var found = new Dictionary<string, MicroCandidate>();
         var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
+        void Remember(ulong value, BluetoothAddressType type, int? signal)
+        {
+            string address = value.ToString("X12");
+            string id = $"{address}/{type}";
+            lock (found) found[id] = new(id, address, signal, AddressType: type);
+        }
         void Received(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
         {
             if (args.Advertisement.LocalName != "80EL" || args.RawSignalStrengthInDBm == -127) return;
-            string address = args.BluetoothAddress.ToString("X12");
-            string id = $"{address}/{args.BluetoothAddressType}";
-            lock (found) found[id] = new(id, address, args.RawSignalStrengthInDBm, AddressType: args.BluetoothAddressType);
+            Remember(args.BluetoothAddress, args.BluetoothAddressType, args.RawSignalStrengthInDBm);
         }
         watcher.Received += Received;
         try
@@ -55,13 +59,25 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
             await Task.Delay(3500, ct);
             if (watcher.Status != BluetoothLEAdvertisementWatcherStatus.Started)
                 throw new BluetoothUnavailableException($"Bluetooth の探索を開始できません（{watcher.Status}）。");
-            lock (found) return found.Values.ToArray();
+            lock (found) if (found.Count > 0) return found.Values.ToArray();
         }
         finally
         {
             watcher.Received -= Received;
             if (watcher.Status == BluetoothLEAdvertisementWatcherStatus.Started) watcher.Stop();
         }
+
+        // Windows に接続が残っている 80EL は広告が止まるため、再起動後も同じ設定先を探せるようにする。
+        var selector = BluetoothLEDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected);
+        var connected = await DeviceInformation.FindAllAsync(selector, Properties,
+            DeviceInformationKind.AssociationEndpoint).AsTask(ct);
+        foreach (var info in connected.Where(d => d.Name == "80EL"))
+        {
+            using var device = await BluetoothLEDevice.FromIdAsync(info.Id).AsTask(ct);
+            if (device?.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                Remember(device.BluetoothAddress, device.BluetoothAddressType, null);
+        }
+        lock (found) return found.Values.ToArray();
     }
 
     public async Task<IConnectedMicro> ConnectAsync(MicroCandidate target, CancellationToken ct)
@@ -187,6 +203,18 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
         if (current.Paired) return DevicePairingResultStatus.AlreadyPaired;
         if (!current.CanPair) return DevicePairingResultStatus.NotReadyToPair;
         ct.ThrowIfCancellationRequested();
-        return (await info.Pairing.PairAsync().AsTask(ct)).Status;
+        if (!BluetoothDeviceId.FromId(current.Id).IsClassicDevice)
+            return (await info.Pairing.PairAsync().AsTask(ct)).Status;
+
+        // この Micro の Classic キーボード登録に限り、PIN 不要の確認に応答する。
+        var pairing = info.Pairing.Custom;
+        void Confirm(DeviceInformationCustomPairing sender, DevicePairingRequestedEventArgs args)
+        {
+            if (args.PairingKind == DevicePairingKinds.ConfirmOnly && args.DeviceInformation.Id == target.Id &&
+                !ct.IsCancellationRequested) args.Accept();
+        }
+        pairing.PairingRequested += Confirm;
+        try { return (await pairing.PairAsync(DevicePairingKinds.ConfirmOnly).AsTask(ct)).Status; }
+        finally { pairing.PairingRequested -= Confirm; }
     }
 }

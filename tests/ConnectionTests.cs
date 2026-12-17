@@ -88,7 +88,7 @@ static partial class Program
         public Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct)
         {
             Interlocked.Increment(ref KeyboardScans);
-            count.Report(1);
+            count.Report(Delayed != null ? 1 : Keys.Length);
             return Delayed?.Task ?? Task.FromResult(Keys);
         }
 
@@ -255,8 +255,45 @@ static partial class Program
         Check(radio.Scans == scans && !w.Lamp.IsVisible, "explicit disconnect pauses automatic reconnection");
         w.Close();
         CheckPairingOrder(store, radio.Settings);
+        CheckHiddenKeyboard(store, radio.Settings);
         CheckAutomaticSelection(store);
         CheckProfileSwitch(store, radio.Settings);
+    }
+
+    static void CheckHiddenKeyboard(ProfileStore store, byte[] settings)
+    {
+        var radio = new TestBluetooth { Failure = false, Settings = settings, Delayed = new() };
+        var w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => radio.KeyboardScans == 1);
+        var first = radio.Controller!;
+        var scan = radio.Delayed;
+        radio.Delayed = new();
+        scan.SetResult([]); // 80EL の接続後、列挙完了前に入力側の候補が消える。
+        Until(() => radio.KeyboardScans == 2);
+        Tick(w);
+        Check(!w.Lamp.IsVisible && !w.SyncButton.IsEnabled && radio.Connections.Count == 1 &&
+            radio.Pairings.Count == 0, "keep 80EL released throughout the second keyboard scan");
+        radio.Delayed.SetResult([TestBluetooth.KeyboardA]);
+        Until(() => radio.Pairings.Count == 1 && w.Bluetooth.IsEnabled);
+        Tick(w);
+        Check(w.Lamp.IsVisible && radio.Connections.SequenceEqual(["cfg/1", "cfg/1"]) &&
+            first.Writes == 0 && radio.Controller is { Pages: 4, Writes: 0 },
+            "reconnect original settings after the hidden keyboard pairs without syncing");
+        w.Close();
+
+        radio = new TestBluetooth { Failure = false, Settings = settings, Delayed = new() };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => radio.KeyboardScans == 1);
+        radio.Delayed.SetResult([]);
+        Until(() => radio.KeyboardScans == 2);
+        Pump();
+        Tick(w);
+        Tick(w);
+        Check(w.Lamp.IsVisible && radio.Connections.Count == 2 && radio.Pairings.Count == 0,
+            "a disappearing keyboard cannot cause repeated settings disconnects");
+        w.Close();
     }
 
     static void CheckPairingOrder(ProfileStore store, byte[] settings)
@@ -291,6 +328,21 @@ static partial class Program
         Until(() => w.Bluetooth.ToolTip.ToString()!.Contains("登録済み"));
         Check(w.Lamp.IsVisible && radio.Pairings.Count == 1 && !w.Shade.IsVisible,
             "settings success preserves an in-flight Windows pairing");
+        w.Close();
+
+        radio = new TestBluetooth { Failure = false, Settings = settings, Pairing = new() };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => radio.Pairings.Count == 1);
+        radio.Controller!.Drop();
+        Until(() => !w.Lamp.IsVisible);
+        Check(!w.ModeHint.IsVisible, "pair button disconnect does not prompt for another power cycle");
+        radio.Keys = [a with { Paired = true, Connected = true }];
+        radio.Pairing.SetResult(DevicePairingResultStatus.Paired);
+        Until(() => w.Bluetooth.IsEnabled);
+        Tick(w);
+        Check(w.Lamp.IsVisible && !w.SelectMicro.IsVisible && radio.Pairings.Count == 1 &&
+            radio.Connections.Count == 2, "reconnect after Windows pairs during the temporary 80EL drop");
         w.Close();
 
         radio = new TestBluetooth { Devices = [], Keys = [a with { Paired = true, CanPair = false }] };
@@ -365,8 +417,10 @@ static partial class Program
         radio.Delayed = new();
         Click(w.SelectMicro);
         Until(() => w.Guide.PairMark.IsVisible);
-        Check(!w.Guide.Step.IsVisible && w.Lamp.IsVisible, "retry goes directly to the pairing button in K mode");
+        Check(!w.Guide.Step.IsVisible && !w.Lamp.IsVisible, "retry goes directly to the pairing button with 80EL released");
         Click(w.Guide.Dismiss);
+        Tick(w);
+        Check(w.Lamp.IsVisible && radio.Pairings.Count == 1, "cancel restores settings without another pairing request");
         w.Close();
     }
 

@@ -57,6 +57,7 @@ public partial class MainWindow
     string ConnectionStatus()
     {
         if (paused || busy || wrongMode || chooseSettings || keyboardChoices != null || pairing) return "";
+        if (findingKeyboardAlone) return "キーボードを探しています。探索後に設定用の接続を再開します。";
         if (session == null) return keyboard == null ? "" : "キーボードは登録済みです。設定用の Micro を探しています。";
         if (keyboard != null) return keyboard.Connected ? "" : "登録済みのキーボードの接続を待っています。";
         return autoPairBlocked ? "「キーボードを接続」から登録を再試行できます。" :
@@ -66,6 +67,11 @@ public partial class MainWindow
     void Disconnect()
     {
         _ = operation?.CancelAsync();
+        ReleaseSettings();
+    }
+
+    void ReleaseSettings()
+    {
         _ = automatic?.CancelAsync();
         var old = session?.Link;
         session = null;
@@ -92,7 +98,8 @@ public partial class MainWindow
         if (confirmed) StopKeyboardSearch();
         keyboardChoices = null;
         RefreshBluetooth();
-        if (modeDismissed) return;
+        // 丸いボタンでペアリングを始めたときにも一時的に 80EL が切れる。
+        if (modeDismissed || pairing) return;
         ModeDetail.Text = confirmed ? "下側面のスイッチを右端に合わせると、自動で再接続します。" :
             "接続が切れました。すでに K の場合は、❤ で電源を入れてください。";
         ModeHint.Visibility = Visibility.Visible;
@@ -135,7 +142,7 @@ public partial class MainWindow
         if (session != null && sender == Bluetooth)
         {
             paused = true;
-            settingsId = null;
+            settingsId = retriedWithoutSettings = null;
             keyboard = null;
             Disconnect();
             Notify("自動接続を一時停止しました。Bluetooth ボタンで再開できます。");
@@ -392,6 +399,8 @@ public partial class MainWindow
 
     async Task<MicroCandidate[]> ScanKeyboardsAsync(CancellationToken ct)
     {
+        // 手動の再探索でも入力側が見えるようにし、終了後は同じ設定先に戻る。
+        if (session != null) ReleaseSettings();
         Guide.Progress("丸いボタンを 1 秒長押し",
             "下側面のスイッチの右にあります。前面のランプが速く点滅したら指を離します。",
             "Micro を探しています…", Diagram.Pair);
