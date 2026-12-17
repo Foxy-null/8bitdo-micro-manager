@@ -29,16 +29,30 @@ public partial class MainWindow
         Bluetooth.SetResourceReference(BackgroundProperty, online ? "BlueTint" : "Surface");
         Bluetooth.SetResourceReference(ForegroundProperty, online ? "Blue" : "Ink");
         Bluetooth.SetResourceReference(BorderBrushProperty, online ? "Blue" : "Edge");
-        string help = online ? "接続を解除して自動接続を一時停止" :
+        RefreshSelection();
+    }
+
+    void RefreshSelection()
+    {
+        bool online = session != null;
+        string input = keyboard?.Connected == true ? "キーボード接続済み" : "キーボード未接続";
+        string help = online ? $"設定接続済み・{input}\n設定接続を解除して自動接続を一時停止" :
             paused ? "Micro の自動接続を再開" : "Micro を接続・ペアリング";
         Bluetooth.ToolTip = help;
         AutomationProperties.SetName(Bluetooth, help);
+
+        SelectMicro.IsEnabled = !busy;
+        SelectMicro.Content = chooseSettings ? "Micro を選ぶ" :
+            keyboardChoices != null ? "キーボードを選ぶ" : "キーボードを接続";
+        SelectMicro.Visibility = !paused && (chooseSettings || keyboardChoices != null ||
+            (online && keyboard?.Connected != true)) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void Disconnect()
     {
         _ = operation?.CancelAsync();
         _ = automatic?.CancelAsync();
+        StopKeyboardSearch();
         var old = session?.Link;
         session = null;
         if (old != null) _ = Task.Run(() => Release(old));
@@ -94,21 +108,23 @@ public partial class MainWindow
     async void ToggleConnection(object sender, RoutedEventArgs e)
     {
         if (busy) return;
-        StopKeyboardSearch();
         var choices = keyboardChoices;
         keyboardChoices = null;
-        if (session != null)
+        bool keyboardOnly = sender == SelectMicro && session != null;
+        if (session != null && !keyboardOnly)
         {
             paused = true;
             settingsId = null;
+            keyboard = null;
             Disconnect();
             Notify("自動接続を一時停止しました。Bluetooth ボタンで再開できます。");
             return;
         }
+        StopKeyboardSearch();
         paused = false;
-        _ = automatic?.CancelAsync();
+        if (!keyboardOnly) _ = automatic?.CancelAsync();
         ShowPermission(false);
-        ModeHint.Visibility = SelectMicro.Visibility = Visibility.Collapsed;
+        ModeHint.Visibility = Visibility.Collapsed;
         modeDismissed = false;
         using var request = new CancellationTokenSource();
         operation = request;
@@ -116,11 +132,11 @@ public partial class MainWindow
         try
         {
             bool registered = false;
-            if (sender == SelectMicro && choices != null)
+            if (keyboardOnly || (sender == SelectMicro && choices != null))
             {
                 await OpenGuideAsync(request.Token);
                 registered = await RegisterKeyboardAsync(request.Token, choices);
-                if (!registered) return;
+                if (!registered || keyboardOnly) return;
             }
             await ConnectWithGuideAsync(request.Token, registered);
         }
@@ -138,6 +154,7 @@ public partial class MainWindow
             ShowPermission(false);
             if (pane == Guide) ClosePane();
             RefreshConnection();
+            if (session != null) StartKeyboardSearch();
         }
     }
 
@@ -257,11 +274,8 @@ public partial class MainWindow
                     session = micro;
                     settingsId = target.Id;
                     chooseSettings = wrongMode = modeDismissed = false;
-                    keyboardChoices = null;
-                    ModeHint.Visibility = SelectMicro.Visibility = Visibility.Collapsed;
-                    StopKeyboardSearch();
+                    ModeHint.Visibility = Visibility.Collapsed;
                     RefreshConnection();
-                    if (Status.Text == CheckingKeyboard) Status.Text = "";
                     if (!micro.ReportsEnabled) Notify("ボタンの入力表示を開始できませんでした。");
                 });
             }
@@ -278,6 +292,7 @@ public partial class MainWindow
     async Task<bool> RegisterKeyboardAsync(CancellationToken ct, MicroCandidate[]? found = null)
     {
         autoPairBlocked = true;
+        keyboard = null;
         if (found == null)
         {
             GuideAction start;
@@ -310,7 +325,7 @@ public partial class MainWindow
                 ct.ThrowIfCancellationRequested();
                 if (target == null) continue;
                 DevicePairingResultStatus status;
-                if (target.Paired) status = DevicePairingResultStatus.AlreadyPaired;
+                if (target.Paired || target.Connected) status = DevicePairingResultStatus.AlreadyPaired;
                 else if (!target.CanPair) status = DevicePairingResultStatus.NotReadyToPair;
                 else
                 {
@@ -320,11 +335,12 @@ public partial class MainWindow
                     status = await PairAsync(target, ct);
                     ct.ThrowIfCancellationRequested();
                 }
-                if (status == DevicePairingResultStatus.Paired) return true;
-                if (status == DevicePairingResultStatus.AlreadyPaired)
+                if (status is DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired)
                 {
-                    await Guide.AskAsync(ct, "キーボードは登録済みです",
-                        "現在の登録を使って、Micro の設定を確認できます。", "設定をもう一度読み込む", settings: true);
+                    keyboard = target;
+                    if (status == DevicePairingResultStatus.AlreadyPaired && session == null)
+                        await Guide.AskAsync(ct, "キーボードは登録済みです",
+                            "現在の登録を使って、Micro の設定を確認できます。", "設定をもう一度読み込む", settings: true);
                     return true;
                 }
                 if (status == DevicePairingResultStatus.PairingCanceled)

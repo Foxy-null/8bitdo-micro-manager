@@ -81,6 +81,9 @@ static partial class Program
             return Task.FromResult<IConnectedMicro>(Controller);
         }
 
+        public Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct) =>
+            Off ? throw new BluetoothUnavailableException("radio off") : Task.FromResult(Keys.Where(k => k.Paired).ToArray());
+
         public Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct)
         {
             Interlocked.Increment(ref KeyboardScans);
@@ -250,8 +253,109 @@ static partial class Program
         Tick(w);
         Check(radio.Scans == scans && !w.Lamp.IsVisible, "explicit disconnect pauses automatic reconnection");
         w.Close();
+        KeyboardConnection(store);
         CheckAutomaticSelection(store);
         CheckProfileSwitch(store, radio.Settings);
+    }
+
+    static void KeyboardConnection(ProfileStore store)
+    {
+        var a = TestBluetooth.KeyboardA;
+        var paired = a with { Paired = true, CanPair = false };
+        var connected = paired with { Connected = true };
+        var radio = new TestBluetooth { Failure = false, Keys = [], Delayed = new() };
+        var w = OpenWindow(store, radio);
+        Tick(w);
+        Tick(w);
+        Check(w.Lamp.IsVisible && radio.KeyboardScans == 1 && radio.Controller!.ModeQueries == 2 &&
+            !w.Shade.IsVisible, "FF10 stays active while Windows enumerates keyboards once");
+        radio.Delayed.SetResult([]);
+        radio.Delayed = null;
+        Pump();
+        radio.Keys = [a];
+        Tick(w);
+        Until(() => radio.Pairings.Count == 1);
+        radio.Keys = [paired];
+        Tick(w);
+        Check(w.Lamp.IsVisible && radio.Pairings.SequenceEqual([a.Id]) && w.SelectMicro.IsVisible,
+            "keyboard discovered after FF10 pairs once, registration alone does not mean connected");
+        radio.Keys = [connected];
+        Tick(w);
+        Until(() => !w.SelectMicro.IsVisible);
+        Check(radio.KeyboardScans == 2 && w.Bluetooth.ToolTip.ToString()!.Contains("キーボード接続済み"),
+            "Windows confirms the connection without another discovery");
+        radio.Keys = [paired, TestBluetooth.KeyboardB with { Paired = true, Connected = true }];
+        Tick(w);
+        Check(w.SelectMicro.IsVisible && w.Lamp.IsVisible, "another connected keyboard cannot replace the chosen one");
+        radio.Keys = [connected];
+        Tick(w);
+        Check(!w.SelectMicro.IsVisible && radio.Pairings.Count == 1 && radio.KeyboardScans == 2 &&
+            radio.Connections.Count == 1 && radio.Controller is { Writes: 0, Commits: 0 },
+            "reconnect same paired input without replacing FF10 or writing settings");
+        Click(w.Bluetooth);
+        Click(w.Bluetooth);
+        Until(() => w.Lamp.IsVisible && !w.SelectMicro.IsVisible);
+        Check(radio.KeyboardScans == 2 && radio.Pairings.Count == 1 && !w.Shade.IsVisible,
+            "manual resume recognizes the keyboard without another discovery or pairing");
+        radio.Off = true;
+        Tick(w);
+        Check(w.Lamp.IsVisible && w.SelectMicro.IsVisible && radio.Controller!.ModeQueries == 2,
+            "unavailable keyboard status does not interrupt FF10");
+        w.Close();
+
+        radio = new TestBluetooth { Failure = false, Result = DevicePairingResultStatus.PairingCanceled };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => w.Status.Text.Contains("キャンセル"));
+        Tick(w);
+        Check(w.Lamp.IsVisible && w.SelectMicro.IsVisible && radio.KeyboardScans == 1 && radio.Pairings.Count == 1,
+            "canceling automatic registration keeps settings and allows explicit retry");
+        radio.Result = DevicePairingResultStatus.Paired;
+        Click(w.SelectMicro);
+        Click(w.Guide.Next);
+        Click(w.Guide.Next);
+        Until(() => !w.Shade.IsVisible);
+        Check(radio.KeyboardScans == 2 && radio.Pairings.Count == 2 && radio.Connections.Count == 1 &&
+            w.Lamp.IsVisible && !w.Shade.IsVisible, "manual retry searches all keyboards while preserving FF10");
+        w.Close();
+
+        radio = new TestBluetooth { Failure = false, Devices = [], Delayed = new() };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => radio.KeyboardScans == 1);
+        radio.Devices = [TestBluetooth.First];
+        Tick(w);
+        radio.Delayed.SetResult([a, TestBluetooth.KeyboardB]);
+        Until(() => w.SelectMicro.Content?.ToString() == "キーボードを選ぶ");
+        Check(w.Lamp.IsVisible && radio.KeyboardScans == 1, "FF10 success preserves in-flight input discovery");
+        Click(w.SelectMicro);
+        Check(w.Lamp.IsVisible && w.Guide.Candidates.Children.Count == 2 && radio.Pairings.Count == 0,
+            "keyboard selection while FF10 stays connected");
+        ((RadioButton)((Border)w.Guide.Candidates.Children[1]).Child).IsChecked = true;
+        Click(w.Guide.Next);
+        Until(() => !w.Shade.IsVisible);
+        Check(w.Lamp.IsVisible && !w.Shade.IsVisible && radio.Connections.Count == 1 &&
+            radio.Pairings.SequenceEqual([TestBluetooth.KeyboardB.Id]), "choose keyboard without reconnecting settings");
+        w.Close();
+
+        foreach (bool pause in new[] { true, false })
+        {
+            radio = new TestBluetooth { Failure = false, Delayed = new() };
+            w = OpenWindow(store, radio);
+            Tick(w);
+            Until(() => radio.KeyboardScans == 1);
+            if (pause) Click(w.Bluetooth);
+            else
+            {
+                radio.ModeValue = radio.Controller!.ModeValue = 1;
+                Tick(w);
+            }
+            radio.Delayed.SetResult([a]);
+            Tick(w);
+            Check(!w.Lamp.IsVisible && !w.SelectMicro.IsVisible && radio.KeyboardScans == 1 &&
+                radio.Pairings.Count == 0, pause ? "pause ignores late keyboards" : "leaving K mode ignores late keyboards");
+            w.Close();
+        }
     }
 
     static void CheckSwitchDiagram(MainWindow w)

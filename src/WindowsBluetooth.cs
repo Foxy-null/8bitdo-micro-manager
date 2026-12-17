@@ -12,7 +12,8 @@ namespace MicroManager;
 
 // Id は同じ用途の候補内でだけ比較する。設定用と入力用の対応を推測しない。
 internal sealed record MicroCandidate(string Id, string Address, int? Signal,
-    bool Paired = false, bool CanPair = true, bool Present = true, BluetoothAddressType AddressType = default)
+    bool Paired = false, bool CanPair = true, bool Present = true, BluetoothAddressType AddressType = default,
+    bool Connected = false)
 {
     public string Label(IReadOnlyList<MicroCandidate> devices)
     {
@@ -27,6 +28,7 @@ internal interface IMicroBluetooth
 {
     Task<MicroCandidate[]> FindSettingsAsync(CancellationToken ct);
     Task<IConnectedMicro> ConnectAsync(MicroCandidate target, CancellationToken ct);
+    Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct);
     Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct);
     Task<DevicePairingResultStatus> PairAsync(MicroCandidate target, CancellationToken ct);
 }
@@ -88,9 +90,10 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
         address = address.Replace(":", "").Replace("-", "").ToUpperInvariant();
         int? signal = properties.GetValueOrDefault(Signal) is int n && n is > -127 and < 0 ? n : null;
         bool paired = info.Pairing.IsPaired;
-        bool live = properties.GetValueOrDefault(Present) is true || properties.GetValueOrDefault(Connected) is true;
+        bool connected = properties.GetValueOrDefault(Connected) is true;
+        bool live = properties.GetValueOrDefault(Present) is true || connected;
         if (!paired && !live) return null;
-        return new(info.Id, address, signal, paired, info.Pairing.CanPair, live);
+        return new(info.Id, address, signal, paired, info.Pairing.CanPair, live, Connected: connected);
     }
 
     // 近くに候補がなければ、Windows に残っている登録から設定画面へ案内できる。
@@ -102,6 +105,21 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
 
     internal static DeviceWatcher CreateKeyboardWatcher() =>
         DeviceInformation.CreateWatcher(Selector, Properties, DeviceInformationKind.AssociationEndpoint);
+
+    // 登録済みの一覧はプロトコルごとに取得すると、周辺機器の探索を待たずに済む。
+    public async Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct)
+    {
+        var registered = new List<MicroCandidate>();
+        foreach (var selector in new[] { BluetoothDevice.GetDeviceSelectorFromPairingState(true),
+                                         BluetoothLEDevice.GetDeviceSelectorFromPairingState(true) })
+        {
+            var items = await DeviceInformation.FindAllAsync(selector, Properties,
+                DeviceInformationKind.AssociationEndpoint).AsTask(ct);
+            foreach (var info in items)
+                if (Keyboard(info) is { Paired: true } item) registered.Add(item);
+        }
+        return registered.ToArray();
+    }
 
     public async Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct)
     {
@@ -171,9 +189,21 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
         if (info == null || Keyboard(info) is not { } current || current.Id != target.Id ||
             (target.Address != "" && current.Address != target.Address))
             throw new IOException("選択した Micro を確認できません。もう一度探してください。");
-        if (current.Paired) return DevicePairingResultStatus.AlreadyPaired;
+        if (current.Paired || current.Connected) return DevicePairingResultStatus.AlreadyPaired;
         if (!current.CanPair) return DevicePairingResultStatus.NotReadyToPair;
         ct.ThrowIfCancellationRequested();
-        return (await info.Pairing.PairAsync().AsTask(ct)).Status;
+        if (!BluetoothDeviceId.FromId(current.Id).IsClassicDevice)
+            return (await info.Pairing.PairAsync().AsTask(ct)).Status;
+
+        // Classic HID では選択した Micro の ConfirmOnly に限って応答する。
+        var pairing = info.Pairing.Custom;
+        void Confirm(DeviceInformationCustomPairing sender, DevicePairingRequestedEventArgs args)
+        {
+            if (!ct.IsCancellationRequested && args.PairingKind == DevicePairingKinds.ConfirmOnly &&
+                args.DeviceInformation.Id == current.Id) args.Accept();
+        }
+        pairing.PairingRequested += Confirm;
+        try { return (await pairing.PairAsync(DevicePairingKinds.ConfirmOnly).AsTask(ct)).Status; }
+        finally { pairing.PairingRequested -= Confirm; }
     }
 }

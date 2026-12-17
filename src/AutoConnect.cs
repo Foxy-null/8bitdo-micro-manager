@@ -2,18 +2,17 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
 using Windows.Devices.Enumeration;
 
 namespace MicroManager;
 
 public partial class MainWindow
 {
-    const string CheckingKeyboard = "キーボードは登録済みです。設定を確認しています。";
     readonly CancellationTokenSource lifetime = new();
     CancellationTokenSource? automatic, keyboardSearch;
     Task? probe;
     string? settingsId;
+    MicroCandidate? keyboard;
     MicroCandidate[]? keyboardChoices;
     bool paused, modeDismissed, autoPairBlocked, chooseSettings, wrongMode;
     DateTime nextPairAttempt;
@@ -36,7 +35,6 @@ public partial class MainWindow
     {
         paused = true;
         _ = lifetime.CancelAsync();
-        StopKeyboardSearch();
     }
 
     // 1 回の探索・接続または K モード確認が終了してから次の周期へ進む。
@@ -54,30 +52,28 @@ public partial class MainWindow
                 attempt.CancelAfter(TimeSpan.FromSeconds(7));
                 probe = Task.Run(() => connected.CheckModeAsync(ct), ct).WaitAsync(ct);
                 await probe;
+                StartKeyboardSearch();
                 return;
             }
 
             var devices = await FindSettingsAsync(ct);
             ct.ThrowIfCancellationRequested();
             var target = SettingsTarget(devices, settingsId);
-            if (target == null && (devices.Length > 0 || chooseSettings))
+            if (target != null)
+            {
+                settingsId = target.Id;
+                await ReadDeviceAsync(target, ct);
+            }
+            else if (devices.Length > 0 || chooseSettings)
             {
                 StopKeyboardSearch();
                 chooseSettings = true;
                 keyboardChoices = null;
-                SelectMicro.Content = "Micro を選ぶ";
-                SelectMicro.Visibility = Visibility.Visible;
+                RefreshSelection();
                 return;
             }
 
-            if (keyboardChoices == null) SelectMicro.Visibility = Visibility.Collapsed;
-            if (target == null)
-            {
-                StartKeyboardSearch();
-                return;
-            }
-            settingsId = target.Id;
-            await ReadDeviceAsync(target, ct);
+            StartKeyboardSearch();
         }
         catch (Exception e)
         {
@@ -107,11 +103,11 @@ public partial class MainWindow
         }
     }
 
-    // Windows の機器列挙は最大 45 秒かかる。80EL の再探索をその間も続ける。
+    // 入力用の探索が最大 45 秒かかっても、FF10 の接続・モード確認は独立して続ける。
     void StartKeyboardSearch()
     {
-        if (autoPairBlocked || chooseSettings || wrongMode || keyboardChoices != null || keyboardSearch != null ||
-            DateTime.UtcNow < nextPairAttempt) return;
+        if (paused || busy || pane != null || chooseSettings || wrongMode ||
+            keyboardChoices != null || keyboardSearch != null) return;
         keyboardSearch = new CancellationTokenSource();
         _ = TryKeyboardAsync(keyboardSearch);
     }
@@ -125,51 +121,77 @@ public partial class MainWindow
     async Task TryKeyboardAsync(CancellationTokenSource search)
     {
         var ct = search.Token;
+        var previous = keyboard;
         try
         {
-            var found = await FindKeyboardsAsync(new Progress<int>(), ct);
+            // 再接続は Windows に任せ、選択済みなら同じ入力機器の接続状態だけを反映する。
+            var paired = await RunBluetoothAsync(bluetooth.FindPairedKeyboardsAsync, 9, ct);
             ct.ThrowIfCancellationRequested();
-            if (session != null || busy || pane != null || paused || HeartHint.IsVisible) return;
-            if (found.Length > 1 && found.Any(CanAdd))
+            if (previous != null)
             {
-                keyboardChoices = found;
-                SelectMicro.Content = "キーボードを選ぶ";
-                SelectMicro.Visibility = Visibility.Visible;
+                keyboard = paired.FirstOrDefault(d => d.Id == previous.Id);
                 return;
             }
-            keyboardChoices = null;
-            SelectMicro.Visibility = Visibility.Collapsed;
-            if (found.Length != 1 || !CanAdd(found[0])) return;
 
-            // OS の確認を取り消した後に同じダイアログを繰り返し開かない。
+            var found = paired.Where(d => d.Present).ToArray();
+            if (found.Length == 0)
+            {
+                if (autoPairBlocked || DateTime.UtcNow < nextPairAttempt) return;
+                found = await FindKeyboardsAsync(new Progress<int>(), ct);
+                ct.ThrowIfCancellationRequested();
+            }
+            if (busy || pane != null || HeartHint.IsVisible) return;
+            if (found.Length > 1 && found.Any(d => d.Present && (d.Paired || d.CanPair)))
+            {
+                keyboardChoices = found;
+                return;
+            }
+            if (found is not [{ Present: true } target]) return;
+            if (target.Paired || target.Connected)
+            {
+                keyboard = target;
+                return;
+            }
+            if (!target.CanPair) return;
+
             nextPairAttempt = DateTime.UtcNow.AddSeconds(30);
             Notify("Windows に Micro のキーボード登録を依頼しています…");
-            var status = await PairAsync(found[0], ct);
+            var status = await PairAsync(target, ct);
             ct.ThrowIfCancellationRequested();
-            autoPairBlocked = status is DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired
-                or DevicePairingResultStatus.PairingCanceled or DevicePairingResultStatus.AccessDenied
-                or DevicePairingResultStatus.AuthenticationNotAllowed or DevicePairingResultStatus.RejectedByHandler;
-            Notify(status switch
+            if (status is DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired)
             {
-                DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired => CheckingKeyboard,
-                DevicePairingResultStatus.PairingCanceled => "キーボードの登録をキャンセルしました。",
-                _ => "登録できませんでした。Bluetooth ボタンから再試行できます。"
-            });
+                autoPairBlocked = true;
+                keyboard = target;
+                Notify("キーボードの接続を確認しています…");
+                return;
+            }
+            autoPairBlocked = status is DevicePairingResultStatus.PairingCanceled or DevicePairingResultStatus.AccessDenied
+                or DevicePairingResultStatus.AuthenticationNotAllowed or DevicePairingResultStatus.RejectedByHandler;
+            Notify(status == DevicePairingResultStatus.PairingCanceled ?
+                "キーボードの登録をキャンセルしました。" : "キーボードを登録できませんでした。");
         }
         catch (Exception e)
         {
+            if (ct.IsCancellationRequested) return;
             if (e is UnauthorizedAccessException) autoPairBlocked = true;
-            if (!ct.IsCancellationRequested && DateTime.UtcNow < nextPairAttempt)
-                Notify("登録できませんでした。Bluetooth ボタンから再試行できます。");
+            if (previous != null) keyboard = previous with { Connected = false };
+            else if (DateTime.UtcNow < nextPairAttempt) Notify("キーボードを登録できませんでした。");
             System.Diagnostics.Debug.WriteLine(e);
         }
         finally
         {
-            if (keyboardSearch == search) keyboardSearch = null;
+            if (keyboardSearch == search)
+            {
+                keyboardSearch = null;
+                if (keyboard?.Connected != previous?.Connected || keyboardChoices != null)
+                {
+                    if (!busy && keyboard?.Connected == true) Notify("キーボードが接続されました。");
+                    if (!busy && previous?.Connected == true) Notify("キーボードの接続が切れました。");
+                    RefreshSelection();
+                }
+            }
             search.Dispose();
         }
-
-        static bool CanAdd(MicroCandidate item) => item.Present && !item.Paired && item.CanPair;
     }
 
     Task<MicroCandidate[]> FindSettingsAsync(CancellationToken ct) =>
