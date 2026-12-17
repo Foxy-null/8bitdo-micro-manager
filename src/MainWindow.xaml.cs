@@ -50,7 +50,7 @@ public partial class MainWindow : Window
         catch (Exception e) { error = e.Message; }
         SelectInitial(prefs.Selected);
         RefreshConnection();
-        notice.Tick += (_, _) => { Status.Text = ""; notice.Stop(); };
+        notice.Tick += (_, _) => { notice.Stop(); Status.Text = ConnectionStatus(); };
         SourceInitialized += (_, _) =>
         {
             HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(WindowMessage);

@@ -12,7 +12,8 @@ namespace MicroManager;
 
 // Id は同じ用途の候補内でだけ比較する。設定用と入力用の対応を推測しない。
 internal sealed record MicroCandidate(string Id, string Address, int? Signal,
-    bool Paired = false, bool CanPair = true, bool Present = true, BluetoothAddressType AddressType = default)
+    bool Paired = false, bool CanPair = true, bool Present = true, BluetoothAddressType AddressType = default,
+    bool Connected = false)
 {
     public string Label(IReadOnlyList<MicroCandidate> devices)
     {
@@ -27,6 +28,7 @@ internal interface IMicroBluetooth
 {
     Task<MicroCandidate[]> FindSettingsAsync(CancellationToken ct);
     Task<IConnectedMicro> ConnectAsync(MicroCandidate target, CancellationToken ct);
+    Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct);
     Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct);
     Task<DevicePairingResultStatus> PairAsync(MicroCandidate target, CancellationToken ct);
 }
@@ -88,9 +90,20 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
         address = address.Replace(":", "").Replace("-", "").ToUpperInvariant();
         int? signal = properties.GetValueOrDefault(Signal) is int n && n is > -127 and < 0 ? n : null;
         bool paired = info.Pairing.IsPaired;
-        bool live = properties.GetValueOrDefault(Present) is true || properties.GetValueOrDefault(Connected) is true;
+        bool connected = properties.GetValueOrDefault(Connected) is true;
+        bool live = properties.GetValueOrDefault(Present) is true || connected;
         if (!paired && !live) return null;
-        return new(info.Id, address, signal, paired, info.Pairing.CanPair, live);
+        return new(info.Id, address, signal, paired, info.Pairing.CanPair, live, Connected: connected);
+    }
+
+    // 登録の確認だけなら、周囲の未登録機器の列挙完了を待つ必要はない。
+    public async Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct)
+    {
+        var selectors = new[] { BluetoothDevice.GetDeviceSelectorFromPairingState(true),
+            BluetoothLEDevice.GetDeviceSelectorFromPairingState(true) };
+        var results = await Task.WhenAll(selectors.Select(selector =>
+            DeviceInformation.FindAllAsync(selector, Properties, DeviceInformationKind.AssociationEndpoint).AsTask(ct)));
+        return results.SelectMany(items => items).Select(Keyboard).OfType<MicroCandidate>().Where(d => d.Paired).ToArray();
     }
 
     // 近くに候補がなければ、Windows に残っている登録から設定画面へ案内できる。

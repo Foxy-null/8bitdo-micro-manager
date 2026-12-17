@@ -57,6 +57,7 @@ static partial class Program
         public List<string> Connections = [];
         public List<string> Pairings = [];
         public TaskCompletionSource<MicroCandidate[]>? Delayed;
+        public TaskCompletionSource<DevicePairingResultStatus>? Pairing;
         public TaskCompletionSource<MicroCandidate[]>? SettingsScan;
         public Task Permission = Task.CompletedTask;
         public int Scans, KeyboardScans;
@@ -81,6 +82,9 @@ static partial class Program
             return Task.FromResult<IConnectedMicro>(Controller);
         }
 
+        public Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct) =>
+            Task.FromResult(Keys.Where(k => k.Paired).ToArray());
+
         public Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct)
         {
             Interlocked.Increment(ref KeyboardScans);
@@ -91,7 +95,7 @@ static partial class Program
         public Task<DevicePairingResultStatus> PairAsync(MicroCandidate target, CancellationToken ct)
         {
             Pairings.Add(target.Id);
-            return Task.FromResult(Result);
+            return Pairing?.Task ?? Task.FromResult(Result);
         }
     }
 
@@ -250,8 +254,120 @@ static partial class Program
         Tick(w);
         Check(radio.Scans == scans && !w.Lamp.IsVisible, "explicit disconnect pauses automatic reconnection");
         w.Close();
+        CheckPairingOrder(store, radio.Settings);
         CheckAutomaticSelection(store);
         CheckProfileSwitch(store, radio.Settings);
+    }
+
+    static void CheckPairingOrder(ProfileStore store, byte[] settings)
+    {
+        var a = TestBluetooth.KeyboardA;
+        var radio = new TestBluetooth { Failure = false, Settings = settings, Keys = [] };
+        var w = OpenWindow(store, radio);
+        w.Width = w.MinWidth;
+        w.Height = w.MinHeight;
+        Tick(w);
+        Until(() => radio.KeyboardScans == 1);
+        Check(w.Lamp.IsVisible && w.SelectMicro.IsVisible && !w.Shade.IsVisible && w.Status.Text.Contains("丸いボタン"),
+            "settings first keeps looking for the keyboard without blocking editing");
+        Check(w.SelectMicro.TranslatePoint(new Point(w.SelectMicro.ActualWidth, 0), w.Main).X <= w.Main.ActualWidth &&
+            w.Status.ActualHeight <= 72, "keyboard instructions fit at minimum window size");
+        radio.Keys = [a];
+        Tick(w);
+        Until(() => radio.Pairings.Count == 1);
+        Tick(w);
+        Check(radio.Pairings.SequenceEqual([a.Id]) && radio.Connections.Count == 1 &&
+            w.Lamp.IsVisible && radio.Controller is { Pages: 4, Writes: 0 },
+            "late keyboard pairs once without reconnecting or writing settings");
+        w.Close();
+
+        radio = new TestBluetooth { Devices = [], Failure = false, Settings = settings, Pairing = new() };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => radio.Pairings.Count == 1);
+        radio.Devices = [TestBluetooth.First];
+        Tick(w);
+        radio.Pairing.SetResult(DevicePairingResultStatus.Paired);
+        Until(() => w.Bluetooth.ToolTip.ToString()!.Contains("登録済み"));
+        Check(w.Lamp.IsVisible && radio.Pairings.Count == 1 && !w.Shade.IsVisible,
+            "settings success preserves an in-flight Windows pairing");
+        w.Close();
+
+        radio = new TestBluetooth { Devices = [], Keys = [a with { Paired = true, CanPair = false }] };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Click(w.Bluetooth);
+        Until(() => w.Guide.IsVisible);
+        Check(!w.Guide.AddKeyboard.IsVisible && w.Guide.Heading.Text.Contains("登録済み") && radio.Pairings.Count == 0,
+            "keyboard first with missing 80EL never prompts for re-registration");
+        Click(w.Guide.Dismiss);
+        radio.Devices = [TestBluetooth.First];
+        radio.Failure = false;
+        radio.Settings = settings;
+        Tick(w);
+        Check(w.Lamp.IsVisible && !w.Shade.IsVisible && radio.Pairings.Count == 0,
+            "keyboard first retries settings automatically");
+        Click(w.SelectMicro);
+        Check(w.Lamp.IsVisible && w.Guide.Settings.IsVisible && !w.Guide.AddKeyboard.IsVisible &&
+            !w.Guide.PairMark.IsVisible, "offline registration offers Windows help without pairing again");
+        Click(w.Guide.Dismiss);
+        radio.Keys = [a with { Paired = true, Connected = true }];
+        int scans = radio.KeyboardScans;
+        Tick(w);
+        Until(() => !w.SelectMicro.IsVisible);
+        Check(w.Bluetooth.ToolTip.ToString()!.Contains("接続済み") && radio.KeyboardScans == scans,
+            "connected keyboard skips discovery and hides pairing help");
+        w.Close();
+
+        radio = new TestBluetooth { Failure = false, Settings = settings, Devices = [], Keys = [a, TestBluetooth.KeyboardB] };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => w.SelectMicro.IsVisible);
+        radio.Devices = [TestBluetooth.First];
+        Tick(w);
+        Click(w.SelectMicro);
+        Check(w.Lamp.IsVisible && w.Guide.Candidates.Children.Count == 2 && radio.Pairings.Count == 0,
+            "settings success preserves ambiguous keyboard selection");
+        ((RadioButton)((Border)w.Guide.Candidates.Children[1]).Child).IsChecked = true;
+        Click(w.Guide.Next);
+        Until(() => !w.Guide.IsVisible);
+        Check(w.Lamp.IsVisible && radio.Pairings.SequenceEqual([TestBluetooth.KeyboardB.Id]) &&
+            radio.Connections.Count == 1, "manual keyboard selection keeps the original settings session");
+        w.Close();
+
+        radio = new TestBluetooth { Failure = false, Settings = settings, Delayed = new() };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => radio.KeyboardScans == 1);
+        Click(w.Bluetooth);
+        radio.Delayed.SetResult([a]);
+        Tick(w);
+        Check(!w.SelectMicro.IsVisible && !w.Lamp.IsVisible && radio.Pairings.Count == 0,
+            "explicit pause discards late keyboard discovery");
+        w.Close();
+
+        var allow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        radio = new TestBluetooth { Failure = false, Settings = settings, Devices = [], Delayed = new(),
+            Permission = allow.Task, Result = DevicePairingResultStatus.PairingCanceled };
+        w = OpenWindow(store, radio);
+        Tick(w);
+        Until(() => radio.KeyboardScans == 1);
+        radio.Devices = [TestBluetooth.First];
+        var reading = w.CheckConnectionAsync();
+        Until(() => w.HeartHint.IsVisible);
+        radio.Delayed.SetResult([a]);
+        Pump();
+        Check(radio.Pairings.Count == 0, "defer pairing during heart permission");
+        allow.SetResult();
+        Until(() => reading.IsCompleted && radio.Pairings.Count == 1 && w.SelectMicro.IsEnabled);
+        Tick(w);
+        Check(radio.KeyboardScans == 1 && w.Lamp.IsVisible, "retain discovery across permission and honor cancellation");
+        radio.Delayed = new();
+        Click(w.SelectMicro);
+        Until(() => w.Guide.PairMark.IsVisible);
+        Check(!w.Guide.Step.IsVisible && w.Lamp.IsVisible, "retry goes directly to the pairing button in K mode");
+        Click(w.Guide.Dismiss);
+        w.Close();
     }
 
     static void CheckSwitchDiagram(MainWindow w)
@@ -423,9 +539,9 @@ static partial class Program
 
         radio.Keys = [a with { Paired = true, CanPair = false }];
         radio.Pairings.Clear();
-        Start();
+        Click(w.Bluetooth);
         Until(() => guide.Settings.IsVisible);
-        Check(guide.Heading.Text.Contains("登録済み") && radio.Pairings.Count == 0,
+        Check(guide.Heading.Text.Contains("登録済み") && !guide.AddKeyboard.IsVisible && radio.Pairings.Count == 0,
             "never re-pair registered keyboard");
         radio.Devices = [TestBluetooth.Second];
         radio.Failure = false;
