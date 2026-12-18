@@ -204,17 +204,33 @@ static partial class Program
 
     static void HitTargets(MainWindow w)
     {
+        IInputElement? Hit(Point p)
+        {
+            var pt = w.Photo.TranslatePoint(new Point(p.X * w.Photo.ActualWidth / 1345,
+                p.Y * w.Photo.ActualHeight / 804), w.Board);
+            return w.Board.InputHitTest(pt);
+        }
+
         var points = new Point[] {
             new(440,60), new(270,60), new(544,256), new(335,300), new(230,410),
             new(440,410), new(335,517), new(592,557), new(903,60), new(1075,60),
             new(800,256), new(1008,278), new(1141,410), new(875,410), new(1008,543), new(752,557)
         };
-        Check(points.Select((p, i) =>
+        Check(points.Select((p, i) => Hit(p) == w.Parts.Children[i + 1]).All(ok => ok),
+            "16 hit targets at width " + w.Width);
+
+        // 十字キー中央の各方向と、複数の輪郭が接する対角線・中心点。
+        foreach (var (point, label) in new (Point, string)[] {
+            (new(320,388), "↑"), (new(313,395), "←"), (new(358,426), "→"), (new(351,433), "↓"),
+            (new(315.5,390.5), "←"), (new(335.5,410.5), "↓")
+        })
         {
-            var pt = w.Photo.TranslatePoint(new Point(p.X * w.Photo.ActualWidth / 1345,
-                p.Y * w.Photo.ActualHeight / 804), w.Board);
-            return w.Board.InputHitTest(pt) == w.Parts.Children[i + 1];
-        }).All(ok => ok), "16 hit targets at width " + w.Width);
+            Hit(point)?.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = Mouse.MouseDownEvent });
+            Check(w.CapturePane.IsVisible && w.TargetName.Text == label,
+                $"D-pad click at {point} opens {label} at width {w.Width}");
+            LeftClick(w, undo: false);
+        }
     }
 
     static void LeftClick(MainWindow w, bool undo)

@@ -11,6 +11,7 @@ internal record PadButton(string Id, string Label, string Default, int Offset, i
 internal static class Micro
 {
     public const int L2Mask = 1 << 14, R2Mask = 1 << 15;
+    const string DPadCenter = "M335.5 410.5";
 
     // Offset は保存データ上の位置、Mask は物理ボタンの入力通知に対応する。
     public static readonly PadButton[] Buttons =
@@ -18,10 +19,10 @@ internal static class Micro
         new("L2", "L2", "L", 0x24, L2Mask, "H206L246 69", "M389 76V57Q391 43 402 43H485Q492 43 492 51V76Z"),
         new("L", "L", "K", 0x1C, 1 << 10, "H128L161 76", "M49 198C80 107 174 43 269 43H366Q379 43 388 58V76H264C175 76 104 117 61 204Q49 205 49 198Z"),
         new("Minus", "−", "N", 0x34, 1 << 3, "H242L278 155", Circle(544, 256, 42)),
-        new("Up", "↑", "C", 0x44, 1 << 9, "H135L183 177", "M279 354V258Q279 235 302 235H369Q392 235 392 258V354Z"),
-        new("Left", "←", "E", 0x4C, 1 << 7, "H104L133 227", "M279 354V467H183Q160 467 160 444V377Q160 354 183 354Z"),
-        new("Right", "→", "F", 0x50, 1 << 6, "H118L193 224H231", "M392 354H488Q511 354 511 377V444Q511 467 488 467H392Z"),
-        new("Down", "↓", "D", 0x48, 1 << 8, "H116L184 281", "M279 467H392V563Q392 586 369 586H302Q279 586 279 563Z"),
+        new("Up", "↑", "C", 0x44, 1 << 9, "H135L183 177", DPadCenter + "L279 354V258Q279 235 302 235H369Q392 235 392 258V354Z"),
+        new("Left", "←", "E", 0x4C, 1 << 7, "H104L133 227", DPadCenter + "L279 467H183Q160 467 160 444V377Q160 354 183 354H279Z"),
+        new("Right", "→", "F", 0x50, 1 << 6, "H118L193 224H231", DPadCenter + "L392 354H488Q511 354 511 377V444Q511 467 488 467H392Z"),
+        new("Down", "↓", "D", 0x48, 1 << 8, "H116L184 281", DPadCenter + "L392 467V563Q392 586 369 586H302Q279 586 279 563V467Z"),
         new("Star", "★", "", 0x3C, 1 << 16, "H154L277 286H292", Circle(592, 557, 55)),
         new("R2", "R2", "R", 0x28, R2Mask, "H494L454 69", "M853 76V50Q853 43 860 43H943Q952 43 958 57V76Z"),
         new("R", "R", "M", 0x20, 1 << 11, "H572L539 76", "M1294 198C1263 107 1169 43 1074 43H977Q964 43 958 58V76H1079C1168 76 1239 117 1282 204Q1294 205 1294 198Z"),
