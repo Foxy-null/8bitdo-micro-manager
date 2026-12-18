@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>Micro Manager</Product>
-    <Version>1.1.0</Version>
+    <Version>2.0.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="../assets/micro-blue.png" Link="micro-blue.png" />
