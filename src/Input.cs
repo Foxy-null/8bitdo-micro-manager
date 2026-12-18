@@ -100,7 +100,8 @@ public partial class MainWindow
         if (key == Key.Escape)
         {
             if (pane != null) ClosePane();
-            else HideMenus();
+            else if (Menus.IsVisible) HideMenus();
+            else if (!changingInput) StopKeyboardSearch();
             e.Handled = true;
         }
         if (key == Key.S && Keyboard.Modifiers == ModifierKeys.Control && pane == null && !syncing && Current.Dirty)

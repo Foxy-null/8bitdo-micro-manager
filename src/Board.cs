@@ -153,9 +153,10 @@ public partial class MainWindow
     {
         bool online = session != null;
         bool same = !busy && session?.Matches(Current.Draft) == true;
-        SyncButton.IsEnabled = online && !busy && !same;
+        SyncButton.IsEnabled = online && !busy && !changingInput && !same;
         SyncLabel.Text = syncing ? "同期中" : busy ? "コントローラーを確認中" :
-            !online ? "同期にはコントローラーへの接続が必要" :
+            !online ? paused ? "本体への接続を一時停止中" : "本体を探しています" :
+            changingInput ? "接続を確認中" :
             same ? "本体と一致しています" : "本体に同期";
         bool dirty = Current.Dirty;
         SaveButton.IsEnabled = !syncing && dirty;

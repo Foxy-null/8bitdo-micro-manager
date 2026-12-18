@@ -50,7 +50,7 @@ public partial class MainWindow : Window
         catch (Exception e) { error = e.Message; }
         SelectInitial(prefs.Selected);
         RefreshConnection();
-        notice.Tick += (_, _) => { Status.Text = ""; notice.Stop(); };
+        notice.Tick += (_, _) => { notice.Stop(); Status.Text = ""; };
         SourceInitialized += (_, _) =>
         {
             HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(WindowMessage);
@@ -112,7 +112,11 @@ public partial class MainWindow : Window
     void ClosePane(Answer answer = Answer.Cancel)
     {
         if (pane == CapturePane) StopAssignmentKeyboard();
-        if (pane == Guide) _ = operation?.CancelAsync();
+        if (pane == Guide && answer == Answer.Cancel)
+        {
+            _ = operation?.CancelAsync();
+            StopKeyboardSearch();
+        }
         StopHold();
         chord.Clear();
         pressedOnUndo = null;
@@ -353,6 +357,7 @@ public partial class MainWindow : Window
     protected override async void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
+        if (changingInput) { e.Cancel = true; Notify("接続処理が終わるまでお待ちください"); return; }
         if (allowClose) return;
         if (syncing) { e.Cancel = true; Notify("同期が終わるまでお待ちください"); return; }
         _ = operation?.CancelAsync();

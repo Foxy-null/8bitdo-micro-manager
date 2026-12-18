@@ -4,7 +4,6 @@
   <StackPanel>
     <DockPanel Margin="0,0,0,15" TextBlock.Foreground="{DynamicResource Muted}">
       <TextBlock Text="&#xE702;" Style="{StaticResource Symbol}" Foreground="{DynamicResource Emphasis}"/>
-      <TextBlock x:Name="Step" DockPanel.Dock="Right" FontSize="13"/>
       <TextBlock x:Name="Section" FontSize="13" FontWeight="SemiBold"/>
     </DockPanel>
     <TextBlock x:Name="Heading" Style="{StaticResource Title}" FontSize="18" AutomationProperties.LiveSetting="Polite"/>
@@ -19,16 +18,6 @@
               <Ellipse Canvas.Left="672" Canvas.Top="477" Width="160" Height="160" Stroke="#1349A7" StrokeThickness="28"/>
               <Ellipse Canvas.Left="672" Canvas.Top="477" Width="160" Height="160" Stroke="White" StrokeThickness="14"/>
               <Path Data="M752 670V779M720 708L752 668L784 708" Stroke="White" StrokeThickness="14" StrokeLineJoin="Round"/>
-            </Canvas>
-          </Grid>
-        </Viewbox>
-        <ContentControl x:Name="ModeMark" ContentTemplate="{StaticResource ModeDiagram}" Content="K" HorizontalContentAlignment="Stretch"/>
-        <Viewbox x:Name="PairMark">
-          <Grid Width="1276" Height="491">
-            <Image Source="/MicroManager;component/micro-switch.png" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <Canvas>
-              <Ellipse Canvas.Left="772" Canvas.Top="320" Width="120" Height="120" Stroke="White" StrokeThickness="13"/>
-              <Path Data="M832 231V296 M801 265L832 296L863 265" Stroke="White" StrokeThickness="15" StrokeLineJoin="Round"/>
             </Canvas>
           </Grid>
         </Viewbox>
@@ -54,14 +43,6 @@
     </StackPanel>
     <StackPanel x:Name="More" Margin="0,14,0,0">
       <Border Style="{StaticResource Rule}" Margin="0,0,0,6"/>
-      <Button x:Name="AddKeyboard" Style="{StaticResource Flat}" HorizontalContentAlignment="Stretch" Height="36"
-              Foreground="{DynamicResource Emphasis}" Click="AddClick" Padding="0">
-        <DockPanel>
-          <TextBlock Style="{StaticResource Symbol}" Text="&#xE765;"/>
-          <TextBlock Style="{StaticResource Symbol}" DockPanel.Dock="Right" Text="&#xE76C;" FontSize="12" Margin="4,0"/>
-          <TextBlock Text="Windows にキーボードとして追加"/>
-        </DockPanel>
-      </Button>
       <Button x:Name="Settings" Style="{StaticResource Flat}" HorizontalContentAlignment="Left" Height="36"
               Foreground="{DynamicResource Emphasis}" Click="SettingsClick" Padding="0">
         <StackPanel Orientation="Horizontal">
