@@ -13,8 +13,17 @@ namespace MicroManager;
 // Id は同じ用途の候補内でだけ比較する。設定用と入力用の対応を推測しない。
 internal sealed record MicroCandidate(string Id, string Address, int? Signal,
     bool Paired = false, bool CanPair = true, bool Present = true, BluetoothAddressType AddressType = default,
-    bool Connected = false)
+    bool Connected = false, bool HasKeyboard = false, DateTimeOffset? LastSeen = null)
 {
+    public bool Ready => Paired && Connected && HasKeyboard;
+    public bool SameDevice(MicroCandidate other) => Id == other.Id && Address == other.Address;
+
+    // 登録済みの IsPresent と電波強度には、電源を切る前の値が残ることがある。
+    public bool RespondedSince(MicroCandidate previous) =>
+        previous.Paired && !previous.Connected && !previous.HasKeyboard &&
+        SameDevice(previous) && Paired && Present && !Connected && !HasKeyboard &&
+        Address.Length == 12 && Signal is > -127 and < -1 && LastSeen > previous.LastSeen;
+
     public string Label(IReadOnlyList<MicroCandidate> devices)
     {
         if (Address.Length < 4) return "アドレス不明";
@@ -29,7 +38,8 @@ internal interface IMicroBluetooth
     Task<MicroCandidate[]> FindSettingsAsync(CancellationToken ct);
     Task<IConnectedMicro> ConnectAsync(MicroCandidate target, CancellationToken ct);
     Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct);
-    Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct);
+    Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct, MicroCandidate? reconnect = null);
+    Task ReconnectAsync(MicroCandidate target, CancellationToken ct);
     Task<DevicePairingResultStatus> PairAsync(MicroCandidate target, CancellationToken ct);
 }
 
@@ -95,7 +105,13 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
     const string Signal = "System.Devices.Aep.SignalStrength";
     const string Present = "System.Devices.Aep.IsPresent";
     const string Connected = "System.Devices.Aep.IsConnected";
-    static readonly string[] Properties = [Address, Signal, Present, Connected];
+    const string LastSeen = "System.Devices.Aep.Bluetooth.LastSeenTime";
+    const string Container = "System.Devices.Aep.ContainerId";
+    const string DeviceContainer = "System.Devices.ContainerId";
+    const string KeyboardInterfaces =
+        "System.Devices.InterfaceClassGuid:=\"{884b96c3-56ef-11d1-bc8c-00a0c91405dd}\" AND " +
+        "System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True";
+    static readonly string[] Properties = [Address, Signal, Present, Connected, LastSeen, Container];
     internal const string KeyboardName = "8BitDo Micro gamepad";
 
     static MicroCandidate? Keyboard(DeviceInformation info)
@@ -109,7 +125,8 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
         bool connected = properties.GetValueOrDefault(Connected) is true;
         bool live = properties.GetValueOrDefault(Present) is true || connected;
         if (!paired && !live) return null;
-        return new(info.Id, address, signal, paired, info.Pairing.CanPair, live, Connected: connected);
+        return new(info.Id, address, signal, paired, info.Pairing.CanPair, live, Connected: connected,
+            LastSeen: properties.GetValueOrDefault(LastSeen) as DateTimeOffset?);
     }
 
     // 登録の確認だけなら、周囲の未登録機器の列挙完了を待つ必要はない。
@@ -119,21 +136,29 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
             BluetoothLEDevice.GetDeviceSelectorFromPairingState(true) };
         var results = await Task.WhenAll(selectors.Select(selector =>
             DeviceInformation.FindAllAsync(selector, Properties, DeviceInformationKind.AssociationEndpoint).AsTask(ct)));
-        return results.SelectMany(items => items).Select(Keyboard).OfType<MicroCandidate>().Where(d => d.Paired).ToArray();
-    }
+        var devices = results.SelectMany(items => items)
+            .Select(info => (Device: Keyboard(info), Container: info.Properties.GetValueOrDefault(Container)))
+            .Where(item => item.Device?.Paired == true).ToArray();
+        if (devices.Length == 0) return [];
 
-    // 近くに候補がなければ、Windows に残っている登録から設定画面へ案内できる。
-    internal static MicroCandidate[] Available(IEnumerable<MicroCandidate> devices)
-    {
-        var live = devices.Where(d => d.Present).ToArray();
-        return live.Length != 0 ? live : devices.Where(d => d.Paired).ToArray();
+        // サービスの探索だけでも Bluetooth は一時的に接続済みになる。入力先も同じ本体か確かめる。
+        var keyboards = await DeviceInformation.FindAllAsync(KeyboardInterfaces, [DeviceContainer],
+            DeviceInformationKind.DeviceInterface).AsTask(ct);
+        return devices.Select(item => item.Device! with
+        {
+            HasKeyboard = item.Container is Guid id && id != Guid.Empty &&
+                keyboards.Any(k => Equals(k.Properties.GetValueOrDefault(DeviceContainer), id))
+        }).ToArray();
     }
 
     internal static DeviceWatcher CreateKeyboardWatcher() =>
         DeviceInformation.CreateWatcher(Selector, Properties, DeviceInformationKind.AssociationEndpoint);
 
-    public async Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct)
+    public async Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct, MicroCandidate? reconnect = null)
     {
+        var paired = await FindPairedKeyboardsAsync(ct);
+        if (reconnect != null && !paired.Any(k => k.SameDevice(reconnect) && !k.Connected && !k.HasKeyboard))
+            return [];
         var watcher = CreateKeyboardWatcher();
         var completion = new TaskCompletionSource<MicroCandidate[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var devices = new Dictionary<string, DeviceInformation>();
@@ -143,17 +168,23 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
         {
             lock (devices)
             {
-                if (completion.Task.IsCompleted || ct.IsCancellationRequested) return;
+                if (completion.Task.IsCompleted || ct.IsCancellationRequested || reconnect != null && id != reconnect.Id) return;
                 try
                 {
-                    int before = matches.Values.Count(d => d.Present);
+                    int before = matches.Count;
                     if (added != null) devices[id] = added;
                     else if (update == null) devices.Remove(id);
                     else if (devices.TryGetValue(id, out var known)) known.Update(update);
-                    if (devices.TryGetValue(id, out var info) && Keyboard(info) is { } item)
+                    if (devices.TryGetValue(id, out var info) && Keyboard(info) is { Present: true } item &&
+                        (item.Paired ? paired.Any(item.RespondedSince) && BluetoothDeviceId.FromId(id).IsClassicDevice
+                                     : reconnect == null && item.CanPair))
+                    {
                         matches[id] = item;
+                        // 確認後は指定した 1 台の新しい応答だけを待つ。
+                        if (reconnect != null && item.SameDevice(reconnect)) completion.TrySetResult([item]);
+                    }
                     else matches.Remove(id);
-                    int now = matches.Values.Count(d => d.Present);
+                    int now = matches.Count;
                     if (now != before) count.Report(now);
                 }
                 catch (Exception e) { completion.TrySetException(e); }
@@ -165,7 +196,7 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
         void Removed(DeviceWatcher sender, DeviceInformationUpdate item) => Change(item.Id);
         void Done(DeviceWatcher sender, object args)
         {
-            lock (devices) completion.TrySetResult(Available(matches.Values));
+            lock (devices) completion.TrySetResult(matches.Values.ToArray());
         }
         void Stopped(DeviceWatcher sender, object args) =>
             completion.TrySetException(new BluetoothUnavailableException("Windows の Bluetooth 探索が中断されました。"));
@@ -190,6 +221,18 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
             watcher.Stopped -= Stopped;
             if (watcher.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop();
         }
+    }
+
+    public async Task ReconnectAsync(MicroCandidate target, CancellationToken ct)
+    {
+        var current = (await FindPairedKeyboardsAsync(ct)).SingleOrDefault(target.SameDevice);
+        if (current?.Ready == true) return;
+        if (current == null || !BluetoothDeviceId.FromId(current.Id).IsClassicDevice || current.Connected || current.HasKeyboard ||
+            !current.Present || target.LastSeen == null || current.LastSeen != target.LastSeen || current.Address.Length != 12 ||
+            !ulong.TryParse(current.Address, System.Globalization.NumberStyles.HexNumber, null, out ulong address))
+            throw new IOException("選択した Micro を確認できません。");
+
+        BluetoothHid.Restart(address, ct);
     }
 
     public async Task<DevicePairingResultStatus> PairAsync(MicroCandidate target, CancellationToken ct)

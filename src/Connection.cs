@@ -4,8 +4,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Automation;
-using Windows.Devices.Enumeration;
 
 namespace MicroManager;
 
@@ -23,7 +21,6 @@ public partial class MainWindow
         bool online = session != null;
         Board.IsEnabled = ProfilesButton.IsEnabled = ResetButton.IsEnabled = !syncing;
         Photo.Opacity = online ? 1 : .5;
-        Lamp.Visibility = online ? Visibility.Visible : Visibility.Collapsed;
         ShowPressedButtons(!syncing && session is { ReportsEnabled: true } ? session.Link.PressedButtons : 0);
         RefreshActions();
         RefreshBluetooth();
@@ -32,36 +29,11 @@ public partial class MainWindow
     void RefreshBluetooth()
     {
         bool online = session != null;
-        Bluetooth.IsEnabled = !busy && (online || !pairing);
-        Bluetooth.SetResourceReference(BackgroundProperty, online ? "BlueTint" : "Surface");
-        Bluetooth.SetResourceReference(ForegroundProperty, online ? "Blue" : "Ink");
-        Bluetooth.SetResourceReference(BorderBrushProperty, online ? "Blue" : "Edge");
-        string help = online ? "設定の接続を解除して自動接続を一時停止" :
-            paused ? "Micro の自動接続を再開" : "Micro を接続・ペアリング";
-        if (!paused && !wrongMode)
-            help += keyboard?.Connected == true ? "\nキーボードは接続済みです。" :
-                keyboard != null ? "\nキーボードは登録済みです。接続を待っています。" : "";
-        Bluetooth.ToolTip = help;
-        AutomationProperties.SetName(Bluetooth, help);
-        string? action = chooseSettings ? "Micro を選ぶ" :
-            keyboardChoices != null ? "キーボードを選ぶ" :
-            pairing ? "キーボード登録中…" :
-            !online || keyboard?.Connected == true ? null :
-            keyboard != null ? "キーボードを確認" : "キーボードを接続";
-        SelectMicro.Visibility = action != null && !paused ? Visibility.Visible : Visibility.Collapsed;
-        SelectMicro.IsEnabled = !busy && !pairing;
-        SelectMicro.Content = action;
-        if (!notice.IsEnabled) Status.Text = ConnectionStatus();
-    }
-
-    string ConnectionStatus()
-    {
-        if (paused || busy || wrongMode || chooseSettings || keyboardChoices != null || pairing) return "";
-        if (findingKeyboardAlone) return "キーボードを探しています。探索後に設定用の接続を再開します。";
-        if (session == null) return keyboard == null ? "" : "キーボードは登録済みです。設定用の Micro を探しています。";
-        if (keyboard != null) return keyboard.Connected ? "" : "登録済みのキーボードの接続を待っています。";
-        return autoPairBlocked ? "「キーボードを接続」から登録を再試行できます。" :
-            "キーボードを使うには、下側面の丸いボタンを 1 秒長押ししてください。";
+        Bluetooth.IsEnabled = !busy && keyboardSearch == null;
+        Bluetooth.Content = online ? "本体の自動接続を一時停止" : paused ? "本体の自動接続を再開" : "本体を探す";
+        SelectMicro.Visibility = chooseSettings && !paused ? Visibility.Visible : Visibility.Collapsed;
+        SelectMicro.IsEnabled = !busy && keyboardSearch == null;
+        RefreshInput();
     }
 
     void Disconnect()
@@ -89,19 +61,13 @@ public partial class MainWindow
     {
         if (source != session) return;
         Disconnect();
-        ShowModeHint(false);
     }
 
-    void ShowModeHint(bool confirmed)
+    void ShowModeHint()
     {
-        wrongMode = confirmed;
-        if (confirmed) StopKeyboardSearch();
-        keyboardChoices = null;
-        RefreshBluetooth();
-        // 丸いボタンでペアリングを始めたときにも一時的に 80EL が切れる。
-        if (modeDismissed || pairing) return;
-        ModeDetail.Text = confirmed ? "下側面のスイッチを右端に合わせると、自動で再接続します。" :
-            "接続が切れました。すでに K の場合は、❤ で電源を入れてください。";
+        wrongMode = true;
+        StopKeyboardSearch();
+        if (modeDismissed) return;
         ModeHint.Visibility = Visibility.Visible;
     }
 
@@ -127,6 +93,8 @@ public partial class MainWindow
         }
         HeartHint.Visibility = HeartRing.Visibility = waiting ? Visibility.Visible : Visibility.Collapsed;
         PermissionLamp.Visibility = Guide.PermissionLamp.Visibility = HeartHint.Visibility;
+        RefreshInput();
+        if (pane == Guide && keyboardSearch != null) return;
         if (pane == Guide && waiting)
             Guide.Progress("水色に光ったら ❤ を押してください", "本体の設定を確認しています。", "許可を待っています…", Diagram.Home);
         else if (pane == Guide)
@@ -135,45 +103,25 @@ public partial class MainWindow
 
     async void ToggleConnection(object sender, RoutedEventArgs e)
     {
-        if (busy) return;
-        StopKeyboardSearch();
-        var choices = keyboardChoices;
-        keyboardChoices = null;
-        if (session != null && sender == Bluetooth)
+        HideMenus();
+        if (busy || keyboardSearch != null) return;
+        if (session != null)
         {
             paused = true;
-            settingsId = retriedWithoutSettings = null;
-            keyboard = null;
+            settingsId = null;
             Disconnect();
-            Notify("自動接続を一時停止しました。Bluetooth ボタンで再開できます。");
+            Notify("本体の自動接続を一時停止しました。右上の接続メニューから再開できます。");
             return;
         }
         paused = false;
-        if (session == null) _ = automatic?.CancelAsync();
+        _ = automatic?.CancelAsync();
         ShowPermission(false);
-        ModeHint.Visibility = SelectMicro.Visibility = Visibility.Collapsed;
+        ModeHint.Visibility = Visibility.Collapsed;
         modeDismissed = false;
         using var request = new CancellationTokenSource();
         operation = request;
         RefreshConnection();
-        try
-        {
-            bool registered = false;
-            if (sender == SelectMicro && (choices != null || session != null))
-            {
-                await OpenGuideAsync(request.Token);
-                if (choices == null && keyboard != null)
-                {
-                    await Guide.AskAsync(request.Token, "キーボードは登録済みです",
-                        "Windows で 8BitDo Micro gamepad の接続を確認してください。設定の接続は維持されます。",
-                        "接続を再確認", settings: true);
-                    return;
-                }
-                registered = await RegisterKeyboardAsync(request.Token, choices);
-                if (!registered || session != null) return;
-            }
-            await ConnectWithGuideAsync(request.Token, registered);
-        }
+        try { await ConnectWithGuideAsync(request.Token); }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
             // 閉じた画面を、遅れて届いた探索結果で開き直さない。
@@ -188,7 +136,6 @@ public partial class MainWindow
             ShowPermission(false);
             if (pane == Guide) ClosePane();
             RefreshConnection();
-            if (session != null) StartKeyboardSearch();
         }
     }
 
@@ -198,7 +145,6 @@ public partial class MainWindow
         while (pane != Guide && paneClosed != null)
             await paneClosed.Task.WaitAsync(ct);
         ct.ThrowIfCancellationRequested();
-        Guide.Step.Visibility = session == null ? Visibility.Visible : Visibility.Collapsed;
         if (pane != Guide) ShowPane(Guide);
     }
 
@@ -209,14 +155,14 @@ public partial class MainWindow
         return !chooseSettings && devices.Length == 1 ? devices[0] : null;
     }
 
-    async Task ConnectWithGuideAsync(CancellationToken ct, bool registered)
+    async Task ConnectWithGuideAsync(CancellationToken ct)
     {
         string? previous = settingsId;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
             if (pane == Guide)
-                Guide.Progress(registered ? "キーボードは登録済みです" : "Micro を確認しています",
+                Guide.Progress("Micro を確認しています",
                     "本体を PC の近くに置いてください。", "設定を読み込んでいます…");
             bool missing = false;
             try
@@ -243,35 +189,21 @@ public partial class MainWindow
             catch (WrongModeException)
             {
                 ct.ThrowIfCancellationRequested();
-                ShowModeHint(true);
+                ShowModeHint();
                 return;
             }
             catch (Exception e)
             {
                 ct.ThrowIfCancellationRequested();
                 bool unavailable = e is BluetoothUnavailableException or UnauthorizedAccessException;
-                if (!registered && !unavailable)
-                {
-                    await CheckRegistrationAsync(ct);
-                    registered = keyboard != null;
-                }
                 await OpenGuideAsync(ct);
-                string title = registered ? "キーボードは登録済みです" :
-                    unavailable ? "Bluetooth を確認してください" :
+                string title = unavailable ? "Bluetooth を確認してください" :
                     missing ? "Micro が見つかりません" : "Micro の設定を読み出せません";
                 string body = unavailable ? "Windows の Bluetooth をオンにし、アクセスを許可してください。" :
                     missing ? "スイッチを K に合わせ、❤ で電源を入れてから、もう一度探してください。" :
                     "K モードを確認し、スマートフォンなどで開いている設定アプリを閉じてください。";
-                if (registered) body = "Micro の設定はまだ読み出せません。" + body;
                 string detail = e is OperationCanceledException or TimeoutException ? "通信がタイムアウトしました。" : e.Message;
-                var action = await Guide.AskAsync(ct, title, body, registered ? "設定をもう一度読み込む" :
-                    missing ? "もう一度探す" : "もう一度接続", detail: detail, add: !registered && !unavailable,
-                    settings: registered || unavailable);
-                if (action == GuideAction.Add)
-                {
-                    if (!await RegisterKeyboardAsync(ct)) return;
-                    registered = true;
-                }
+                await Guide.AskAsync(ct, title, body, missing ? "もう一度探す" : "もう一度接続", detail);
             }
         }
     }
@@ -329,105 +261,15 @@ public partial class MainWindow
         }
     }
 
-    async Task<bool> RegisterKeyboardAsync(CancellationToken ct, MicroCandidate[]? found = null)
-    {
-        autoPairBlocked = true;
-        if (found == null && session == null)
-        {
-            GuideAction start;
-            do
-            {
-                await Guide.AskAsync(ct, "スイッチを K に合わせる",
-                    "本体の下側面にあるスイッチを右端の K に合わせてください。", "次へ", Diagram.Mode);
-                start = await Guide.AskAsync(ct, "❤ を押して電源を入れる",
-                    "電源が入っていれば、そのまま進めます。次の画面で 1 台だけ見つかったときは、自動で Windows に登録を依頼します。",
-                    "探索を始める", Diagram.Home);
-            } while (start == GuideAction.Back);
-        }
-
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                var devices = found ?? await ScanKeyboardsAsync(ct);
-                found = null;
-                ct.ThrowIfCancellationRequested();
-                if (devices.Length == 0)
-                {
-                    await Guide.AskAsync(ct, "ペアリング待ちの Micro が見つかりません",
-                        "K に合わせ、ランプが速く点滅していることを確認してください。", "もう一度探す",
-                        Diagram.Pair, settings: true);
-                    continue;
-                }
-                var target = devices.Length == 1 ? devices[0] : await Guide.ChooseAsync(devices, true, ct);
-                ct.ThrowIfCancellationRequested();
-                if (target == null) continue;
-                DevicePairingResultStatus status;
-                if (target.Paired) status = DevicePairingResultStatus.AlreadyPaired;
-                else if (!target.CanPair) status = DevicePairingResultStatus.NotReadyToPair;
-                else
-                {
-                    Guide.Progress("Windows でペアリング中",
-                        "確認画面が表示されたら、機器名を確認して許可してください。",
-                        WindowsBluetooth.KeyboardName + "　" + target.Label(devices));
-                    status = await PairAsync(target, ct);
-                    ct.ThrowIfCancellationRequested();
-                }
-                if (status is DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired)
-                {
-                    Registered(target);
-                    return true;
-                }
-                if (status == DevicePairingResultStatus.PairingCanceled)
-                {
-                    Notify("ペアリングをキャンセルしました。");
-                    return false;
-                }
-                throw new IOException($"Windows のペアリング結果（{status}）");
-            }
-            catch (Exception ex)
-            {
-                ct.ThrowIfCancellationRequested();
-                await Guide.AskAsync(ct, "キーボードを登録できません",
-                    "Windows の Bluetooth 設定と本体のランプを確認してから、もう一度お試しください。",
-                    "もう一度探す", detail: ex is TimeoutException ? "探索が時間内に完了しませんでした。" : ex.Message,
-                    settings: true);
-            }
-        }
-    }
-
-    async Task<MicroCandidate[]> ScanKeyboardsAsync(CancellationToken ct)
-    {
-        // 手動の再探索でも入力側が見えるようにし、終了後は同じ設定先に戻る。
-        if (session != null) ReleaseSettings();
-        Guide.Progress("丸いボタンを 1 秒長押し",
-            "下側面のスイッチの右にあります。前面のランプが速く点滅したら指を離します。",
-            "Micro を探しています…", Diagram.Pair);
-        bool scanning = true;
-        var progress = new Progress<int>(count =>
-        {
-            if (!scanning || ct.IsCancellationRequested) return;
-            Guide.WorkLabel.Text = count switch
-            {
-                0 => "Micro を探しています…",
-                1 => "1 台見つかりました。ほかの Micro を確認中…",
-                _ => $"{count} 台見つかりました。探索しています…"
-            };
-        });
-        try { return await FindKeyboardsAsync(progress, ct); }
-        finally { scanning = false; }
-    }
-
     async void SyncClick(object sender, RoutedEventArgs e)
     {
-        if (busy || session is not { } active || active.Matches(Current.Draft)) return;
+        if (busy || changingInput || session is not { } active || active.Matches(Current.Draft)) return;
         if (Current.Dirty)
         {
             if (await Ask("変更を保存して本体に同期しますか？", Current.DisplayName, "保存して同期") != Answer.Confirm) return;
             if (!await SaveAsync()) return;
         }
-        if (session != active || busy) return;
+        if (session != active || busy || changingInput) return;
         syncing = true;
         operation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = operation.Token;
@@ -442,13 +284,13 @@ public partial class MainWindow
                 throw new IOException("PC の保存内容が変わりました。保存フォルダーを再読み込みしてください。");
             bool changed = await Task.Run(() => active.SyncAsync(stored, data => store.Backup(data), ct), ct).WaitAsync(ct);
             ct.ThrowIfCancellationRequested();
-            string message = changed ? "同期しました" : "本体と一致しています";
+            string message = changed ? "本体に同期しました" : "本体と一致しています";
             Notify(active.ReportsEnabled ? message : message + "。ボタンの入力表示は利用できません。");
         }
         catch (Exception ex)
         {
             Disconnect();
-            if (ex is WrongModeException) { ShowModeHint(true); return; }
+            if (ex is WrongModeException) { ShowModeHint(); return; }
             string message = ex is OperationCanceledException or TimeoutException ?
                 "Micro からの応答を確認できません。" : ex.Message;
             await ErrorAsync(message + "\n同期は未確認です。再接続して本体の設定をご確認ください。");

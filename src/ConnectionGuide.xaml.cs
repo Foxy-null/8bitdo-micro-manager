@@ -8,14 +8,13 @@ using System.Windows.Controls;
 
 namespace MicroManager;
 
-internal enum GuideAction { Next, Add, Back, SearchAgain }
-internal enum Diagram { None, Mode, Home, Pair }
+internal enum GuideAction { Next, SearchAgain }
+internal enum Diagram { None, Home }
 
 public partial class ConnectionGuide : UserControl
 {
     TaskCompletionSource<GuideAction>? response;
     MicroCandidate? selected;
-    bool allowBack;
     internal event Action? Canceled;
 
     public ConnectionGuide() => InitializeComponent();
@@ -23,35 +22,28 @@ public partial class ConnectionGuide : UserControl
     static Visibility VisibleIf(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
 
     void Draw(string title, string description, Diagram picture, string? action, string? work,
-              string? detail = null, bool add = false, bool settings = false)
+              string? detail = null)
     {
         selected = null;
-        bool waitingForHeart = picture == Diagram.Home && work != null;
-        allowBack = picture == Diagram.Home && !waitingForHeart;
         Candidates.Children.Clear();
         SearchAgain.Visibility = Visibility.Collapsed;
         DeviceScroll.Visibility = Visibility.Collapsed;
-        Section.Text = waitingForHeart ? "設定接続" : picture == Diagram.None ? "Micro Manager" : "キーボードのペアリング";
-        Step.Text = picture switch { Diagram.Mode => "1 / 3", Diagram.Home when allowBack => "2 / 3", Diagram.Pair => "3 / 3", _ => "" };
+        Section.Text = "Micro Manager";
         Heading.Text = title;
         Body.Text = description;
         Illustration.Visibility = VisibleIf(picture != Diagram.None);
         Front.Visibility = VisibleIf(picture == Diagram.Home);
-        ModeMark.Visibility = VisibleIf(picture == Diagram.Mode);
-        PairMark.Visibility = VisibleIf(picture == Diagram.Pair);
         Reason.Text = detail ?? "";
         Technical.IsExpanded = false;
         Technical.Visibility = VisibleIf(!string.IsNullOrWhiteSpace(detail));
         Next.Visibility = VisibleIf(action != null);
         Next.Content = action;
         Next.IsEnabled = true;
-        Dismiss.Content = allowBack ? "戻る" : work != null || picture != Diagram.None ? "キャンセル" : "閉じる";
+        Dismiss.Content = work != null ? "キャンセル" : "閉じる";
         Working.Visibility = VisibleIf(work != null);
         WorkLabel.Text = work ?? "";
         Activity.IsIndeterminate = work != null && SystemParameters.ClientAreaAnimation;
-        More.Visibility = VisibleIf(add || settings);
-        AddKeyboard.Visibility = VisibleIf(add);
-        Settings.Visibility = VisibleIf(settings);
+        More.Visibility = VisibleIf(detail != null);
         Dismiss.Focus();
     }
 
@@ -59,9 +51,9 @@ public partial class ConnectionGuide : UserControl
         Draw(title, description, picture, null, work);
 
     internal Task<GuideAction> AskAsync(CancellationToken ct, string title, string description, string action,
-        Diagram picture = Diagram.None, string? detail = null, bool add = false, bool settings = false)
+        string detail)
     {
-        Draw(title, description, picture, action, null, detail, add, settings);
+        Draw(title, description, Diagram.None, action, null, detail);
         return WaitAsync(ct);
     }
 
@@ -74,18 +66,18 @@ public partial class ConnectionGuide : UserControl
 
     internal async Task<MicroCandidate?> ChooseAsync(MicroCandidate[] devices, bool keyboard, CancellationToken ct)
     {
-        Draw(keyboard ? "追加する Micro を選んでください" : "設定を読み出す Micro を選択",
+        Draw(keyboard ? "このPCで使う Micro を選んでください" : "設定を読み出す Micro を選択",
             keyboard ? "迷ったら、使う 1 台だけ電源を入れて再検索してください。" :
-                       "設定用のアドレスはキーボード登録時と異なることがあります。",
+                       "迷ったら、設定する 1 台だけ電源を入れて再検索してください。",
             Diagram.None, "この Micro を使う", null);
-        Section.Text = keyboard ? "キーボードのペアリング" : "設定接続";
+        Section.Text = keyboard ? "このPCで使う" : "本体の設定";
         Dismiss.Content = "キャンセル";
         SearchAgain.Visibility = Visibility.Visible;
         Next.IsEnabled = false;
         DeviceScroll.Visibility = Visibility.Visible;
         foreach (var device in devices)
         {
-            string name = keyboard ? WindowsBluetooth.KeyboardName : "Micro（設定用）";
+            string name = keyboard ? WindowsBluetooth.KeyboardName : "8BitDo Micro";
             string label = device.Label(devices) + (device.Paired ? "　登録済み" : "");
             if (device.Address.Length < 4) label += $"（候補 {Candidates.Children.Count + 1}）";
             var nameBlock = new StackPanel();
@@ -149,16 +141,13 @@ public partial class ConnectionGuide : UserControl
 
     void SearchAgainClick(object sender, RoutedEventArgs e) => response?.TrySetResult(GuideAction.SearchAgain);
     void NextClick(object sender, RoutedEventArgs e) => response?.TrySetResult(GuideAction.Next);
-    void AddClick(object sender, RoutedEventArgs e) => response?.TrySetResult(GuideAction.Add);
-    void DismissClick(object sender, RoutedEventArgs e)
-    {
-        if (allowBack) response?.TrySetResult(GuideAction.Back);
-        else Canceled?.Invoke();
-    }
+    void DismissClick(object sender, RoutedEventArgs e) => Canceled?.Invoke();
+
+    internal static void OpenBluetoothSettings() => Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true });
 
     void SettingsClick(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
+        try { OpenBluetoothSettings(); }
         catch (Exception ex)
         {
             Body.Text = "Windows の設定から「Bluetooth とデバイス」を開いてください。";

@@ -7,7 +7,7 @@
         FontFamily="Segoe UI, Yu Gothic UI, Meiryo UI" FontSize="14"
         TextOptions.TextFormattingMode="Display">
   <Grid Background="{DynamicResource Base}">
-    <Grid x:Name="Main">
+    <Grid x:Name="Main" SizeChanged="ResizeHeader">
       <Grid.RowDefinitions>
         <RowDefinition Height="72"/>
         <RowDefinition Height="64"/>
@@ -25,20 +25,51 @@
             </Canvas>
           </Border>
           <TextBlock Margin="11,0,0,0" VerticalAlignment="Center" FontSize="18" FontWeight="Bold" Text="Micro Manager"/>
-          <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
-            <Button x:Name="ThemeButton" ToolTip="外観" Padding="11,5" Click="ShowMenu">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock Style="{StaticResource Symbol}" Text="&#xE793;"/>
-                <TextBlock x:Name="ThemeName"/>
-                <TextBlock Style="{StaticResource Symbol}" Text="&#xE70D;" FontSize="10" Margin="12,1,0,0"/>
+          <StackPanel x:Name="Header" HorizontalAlignment="Right" Orientation="Horizontal">
+            <StackPanel x:Name="AppearanceTools" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="ThemeButton" ToolTip="外観" Padding="11,5" Click="ShowMenu">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Style="{StaticResource Symbol}" Text="&#xE793;"/>
+                  <TextBlock x:Name="ThemeName"/>
+                  <TextBlock Style="{StaticResource Symbol}" Text="&#xE70D;" FontSize="10" Margin="12,1,0,0"/>
+                </StackPanel>
+              </Button>
+              <Button x:Name="ColorButton" Margin="8,0,14,0" Width="40" Padding="0" ToolTip="メイン色を選ぶ" AutomationProperties.Name="メイン色を選ぶ" Click="PickColor">
+                <Ellipse Fill="{DynamicResource Accent}" Height="23" Width="23" Stroke="{DynamicResource Edge}"/>
+              </Button>
+              <Border Background="{DynamicResource Edge}" Width="1" Height="24" Margin="0,0,14,0"/>
+            </StackPanel>
+            <StackPanel x:Name="InputActions" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="UseHere" Click="UseHereClick" Foreground="{DynamicResource Blue}"
+                      BorderBrush="{DynamicResource Blue}" Background="{DynamicResource BlueTint}">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock x:Name="InputIcon" Style="{StaticResource Symbol}"/>
+                  <TextBlock x:Name="InputLabel" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+              </Button>
+              <Button x:Name="ConnectionMenu" Width="36" Margin="5,0,0,0" Padding="0" Click="ShowMenu"
+                      ToolTip="接続メニュー" AutomationProperties.Name="接続メニュー">
+                <TextBlock Style="{StaticResource Symbol}" Text="&#xE70D;" FontSize="12" Margin="0"/>
+              </Button>
+            </StackPanel>
+            <StackPanel x:Name="InputGuide" Visibility="Collapsed" Orientation="Horizontal" VerticalAlignment="Center">
+              <Viewbox x:Name="PairMark" Width="130" Height="52" Margin="0,0,12,0">
+                <Grid Width="1276" Height="491">
+                  <Image Source="/MicroManager;component/micro-switch.png" RenderOptions.BitmapScalingMode="HighQuality"/>
+                  <Canvas>
+                    <Ellipse Canvas.Left="772" Canvas.Top="320" Width="120" Height="120" Stroke="White" StrokeThickness="13"/>
+                    <Path Data="M832 231V296 M801 265L832 296L863 265" Stroke="White" StrokeThickness="15" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </Grid>
+              </Viewbox>
+              <StackPanel MaxWidth="316" VerticalAlignment="Center">
+                <TextBlock x:Name="InputTitle" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="InputDetail" TextWrapping="Wrap" FontSize="13" Margin="0,2,0,0"
+                           Foreground="{DynamicResource Muted}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
-            </Button>
-            <Button x:Name="ColorButton" Margin="8,0,14,0" Width="40" Padding="0" ToolTip="メイン色を選ぶ" AutomationProperties.Name="メイン色を選ぶ" Click="PickColor">
-              <Ellipse Fill="{DynamicResource Accent}" Height="23" Width="23" Stroke="{DynamicResource Edge}"/>
-            </Button>
-            <Button x:Name="Bluetooth" Width="40" Padding="0" Click="ToggleConnection">
-              <TextBlock Style="{StaticResource Symbol}" Margin="0" Text="&#xE702;" FontSize="18"/>
-            </Button>
+              <Button x:Name="InputAction" VerticalAlignment="Center" Margin="16,0,0,0" Style="{StaticResource Primary}" Click="InputActionClick"/>
+              <Button x:Name="Later" VerticalAlignment="Center" Margin="10,0,0,0" Content="あとで" Style="{StaticResource Flat}" Click="LaterClick"/>
+            </StackPanel>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -81,7 +112,7 @@
               <Canvas.RenderTransform><ScaleTransform ScaleX="0.42379182156" ScaleY="0.42379182156"/></Canvas.RenderTransform>
               <Grid Canvas.Left="662" Canvas.Top="246" Width="20" Height="20" IsHitTestVisible="False">
                 <Ellipse x:Name="PermissionLamp" Style="{StaticResource PermissionLight}"/>
-                <Ellipse x:Name="Lamp" Width="18" Height="18" Visibility="Collapsed" Stroke="#0751C5" StrokeThickness="2.6" Fill="#67D5FF">
+                <Ellipse x:Name="Lamp" Width="18" Height="18" Visibility="Collapsed" Stroke="#0751C5" StrokeThickness="2.6" Fill="#5EB5FF">
                   <Ellipse.Effect><DropShadowEffect Color="#007AFF" BlurRadius="24" Opacity="1" ShadowDepth="0"/></Ellipse.Effect>
                 </Ellipse>
               </Grid>
@@ -106,7 +137,7 @@
                          AutomationProperties.LiveSetting="Polite"/>
               <ContentPresenter x:Name="ModePicture" Grid.Row="1" ContentTemplate="{StaticResource ModeDiagram}" Content="K"
                                 HorizontalAlignment="Center" VerticalAlignment="Center" Margin="32,4"/>
-              <TextBlock x:Name="ModeDetail" Grid.Row="2" TextAlignment="Center" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+              <TextBlock Text="下側面のスイッチを右端に合わせると、自動で再接続します。" Grid.Row="2" TextAlignment="Center" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
               <Button x:Name="DismissMode" Grid.Row="3" Style="{StaticResource Flat}" Content="編集画面に戻る" HorizontalAlignment="Center"
                       Padding="10,6" Margin="0,7,0,0" Foreground="{DynamicResource Emphasis}" Click="DismissModeClick"/>
             </Grid>
@@ -151,6 +182,13 @@
             <StackPanel x:Name="ProfileList"/>
           </ScrollViewer>
         </DockPanel>
+      </Border>
+      <Border x:Name="ConnectionPanel" Style="{StaticResource Panel}" Width="250" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,62,21,0">
+        <StackPanel>
+          <Button x:Name="InputHelp" Style="{StaticResource MenuItem}" Content="入力できないとき" Click="InputHelpClick"/>
+          <Button x:Name="Bluetooth" Style="{StaticResource MenuItem}" Click="ToggleConnection"/>
+          <Button Style="{StaticResource MenuItem}" Content="Windows の Bluetooth 設定を開く" Click="BluetoothSettingsClick"/>
+        </StackPanel>
       </Border>
       <Border x:Name="ThemePanel" Style="{StaticResource Panel}" Width="192" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,62,75,0">
         <StackPanel>

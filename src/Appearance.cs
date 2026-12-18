@@ -139,11 +139,14 @@ public partial class MainWindow
     void ShowMenu(object sender, RoutedEventArgs e)
     {
         bool list = sender == ProfilesButton;
+        bool connection = sender == ConnectionMenu || sender == UseHere;
+        ConnectionPanel.Visibility = connection ? Visibility.Visible : Visibility.Collapsed;
+        ThemePanel.Margin = new Thickness(0, 62, Main.ActualWidth - ColorButton.TranslatePoint(new Point(), Main).X, 0);
         ProfilesPanel.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
-        ThemePanel.Visibility = list ? Visibility.Collapsed : Visibility.Visible;
+        ThemePanel.Visibility = list || connection ? Visibility.Collapsed : Visibility.Visible;
         Menus.Visibility = Visibility.Visible;
         if (list) DrawProfiles();
-        else ThemePanel.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+        else (connection ? ConnectionPanel : ThemePanel).MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
     }
 
     void DismissMenu(object sender, MouseButtonEventArgs e)
