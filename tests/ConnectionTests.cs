@@ -59,6 +59,7 @@ static partial class Program
         public List<string> Restarts = [];
         public MicroCandidate? SearchTarget;
         public TaskCompletionSource? Restart;
+        public Task<MicroCandidate[]>? RegistrationScan;
         public TaskCompletionSource<MicroCandidate[]>? Delayed;
         public TaskCompletionSource<DevicePairingResultStatus>? Pairing;
         public TaskCompletionSource<MicroCandidate[]>? SettingsScan;
@@ -86,7 +87,7 @@ static partial class Program
         }
 
         public Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct) =>
-            Task.FromResult(Keys.Where(k => k.Paired).ToArray());
+            RegistrationScan ?? Task.FromResult(Keys.Where(k => k.Paired).ToArray());
 
         public Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct, MicroCandidate? reconnect = null)
         {
@@ -484,8 +485,17 @@ static partial class Program
             !w.Shade.IsVisible, "a fresh response starts one restart without prompting or blocking edits");
         w.Close();
         Check(w.IsLoaded, "cannot shut down while the service is being restored");
+        var duringRestart = new TaskCompletionSource<MicroCandidate[]>();
+        radio.RegistrationScan = duringRestart.Task;
+        var pending = w.CheckKeyboardAsync();
         radio.Restart!.SetResult();
         Until(() => w.Later.IsVisible);
+        duringRestart.SetResult([]);
+        Until(() => pending.IsCompleted);
+        radio.RegistrationScan = null;
+        Tick(w);
+        Check(radio.KeyboardScans == 2 && !w.InputAction.IsVisible,
+            "a late empty registration list from during restart cannot trigger re-pairing");
         radio.Keys = [fresh with { HasKeyboard = true }];
         Tick(w);
         Check(w.InputGuide.IsVisible && radio.Restarts.Count == 1, "HID interface without a connection is not ready");

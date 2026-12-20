@@ -23,7 +23,10 @@ public partial class MainWindow
         checkingKeyboard = true;
         try
         {
+            var pending = registrationLost;
             var registered = await RunBluetoothAsync(bluetooth.FindPairedKeyboardsAsync, 5, lifetime.Token);
+            // 再接続中に取得した一覧で、再接続後の登録が消えたと判断しない。
+            if (pending != registrationLost) return;
             var target = inputTarget;
             inputReady = registered.Any(k => k.Ready && (target == null || target.SameDevice(k)));
             if (target is { Paired: true } && !registered.Any(target.SameDevice))
