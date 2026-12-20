@@ -23,7 +23,10 @@ public partial class MainWindow
         checkingKeyboard = true;
         try
         {
+            var pending = registrationLost;
             var registered = await RunBluetoothAsync(bluetooth.FindPairedKeyboardsAsync, 5, lifetime.Token);
+            // 再接続中に取得した一覧で、再接続後の登録が消えたと判断しない。
+            if (pending != registrationLost) return;
             var target = inputTarget;
             inputReady = registered.Any(k => k.Ready && (target == null || target.SameDevice(k)));
             if (target is { Paired: true } && !registered.Any(target.SameDevice))
@@ -125,6 +128,7 @@ public partial class MainWindow
         var ct = search.Token;
         try
         {
+            MicroCandidate? restore = null;
             while (true)
             {
                 await WaitForEditorAsync(ct);
@@ -132,7 +136,7 @@ public partial class MainWindow
                 string detail = "青いランプが速く点滅しているか確認してください。";
                 try
                 {
-                    var target = await SelectKeyboardAsync(ct);
+                    var target = restore ?? await SelectKeyboardAsync(ct);
                     if (target == null)
                     {
                         title = "Micro が見つかりません";
@@ -141,8 +145,11 @@ public partial class MainWindow
                     else
                     {
                         inputTarget = target;
-                        await ConnectInputAsync(target, ct);
-                        await WaitForInputAsync(ct);
+                        if (target.Paired) inputTarget = await CheckTargetAsync(target, restore != null, ct);
+                        await ConnectInputAsync(inputTarget, ct);
+                        // 入力可能なら監視側が案内を閉じる。ここから先に進むのは登録が消えたときだけ。
+                        await WaitForRegistrationLossAsync(ct);
+                        restore = target;
                         continue;
                     }
                 }
@@ -156,6 +163,7 @@ public partial class MainWindow
                 }
                 finally { findingKeyboardAlone = false; }
 
+                restore = null;
                 await AskInputAsync(title, detail, "もう一度", ct);
             }
         }
@@ -168,10 +176,9 @@ public partial class MainWindow
         }
     }
 
-    async Task WaitForInputAsync(CancellationToken ct)
+    async Task WaitForRegistrationLossAsync(CancellationToken ct)
     {
         ShowInput("接続を確認しています…", "そのまま編集できます。");
-        // 入力可能なら CheckKeyboardAsync が案内を閉じる。登録が遅れて消える場合もある。
         registrationLost = new(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
@@ -179,9 +186,6 @@ public partial class MainWindow
             await registrationLost.Task.WaitAsync(TimeSpan.FromSeconds(35), ct);
         }
         finally { registrationLost = null; }
-
-        await AskInputAsync("このPCから Micro の登録が消えました",
-            "同じ Micro をもう一度登録できます。", "登録し直す", ct);
     }
 
     async Task WaitForEditorAsync(CancellationToken ct)
@@ -243,29 +247,40 @@ public partial class MainWindow
         }
     }
 
+    async Task<MicroCandidate> CheckTargetAsync(MicroCandidate target, bool restoring, CancellationToken ct)
+    {
+        findingKeyboardAlone = false;
+        if (restoring)
+            ShowInput("キーボードを再登録しています…",
+                "青いランプが速く点滅していなければ、丸いボタンを1秒長押ししてください。", picture: true);
+        else
+            ShowInput("Micro の応答を確認しています…", "青いランプが速く点滅しているか確認してください。");
+
+        // 編集や同期を待った場合は、待機前の応答を使わない。
+        do
+        {
+            await WaitForEditorAsync(ct);
+            var found = await RunBluetoothAsync(token =>
+                bluetooth.FindKeyboardsAsync(new Progress<int>(), token, target), 48, ct);
+            // 再接続の前後どちらで登録が消えても、未登録で戻った同じ本体だけを登録する。
+            var unpaired = found.SingleOrDefault(k => target.SameDevice(k) && k.Present && !k.Paired && k.CanPair);
+            if (unpaired != null) return unpaired;
+            if (restoring)
+                throw new IOException("同じ Micro の丸いボタンを1秒長押しし、青いランプを速く点滅させてください。");
+            if (found.Length != 1 || !found[0].RespondedSince(target))
+                throw new IOException("本体の応答を確認できませんでした。");
+            target = found[0];
+        } while (busy || pane != null || permissionDone != null);
+        return target;
+    }
+
     async Task ConnectInputAsync(MicroCandidate target, CancellationToken ct)
     {
-        if (target.Paired)
-        {
-            findingKeyboardAlone = false;
-            await AskInputAsync("このPCにつなぎ直しますか？",
-                "接続に失敗すると、Windows から\nMicro の登録が消えることがあります。", "つなぎ直す", ct);
-            ShowInput("Micro の応答を確認しています…", "青いランプが速く点滅しているか確認してください。");
-            // 探索中に編集や同期が始まった場合も、待機前の応答は使わない。
-            do
-            {
-                await WaitForEditorAsync(ct);
-                var found = await RunBluetoothAsync(token =>
-                    bluetooth.FindKeyboardsAsync(new Progress<int>(), token, target), 48, ct);
-                if (found.Length != 1 || !found[0].RespondedSince(target))
-                    throw new IOException("本体の応答を確認できませんでした。");
-                target = found[0];
-            } while (busy || pane != null || permissionDone != null);
-        }
-        else await WaitForEditorAsync(ct);
+        if (!target.Paired) await WaitForEditorAsync(ct);
         ct.ThrowIfCancellationRequested();
         changingInput = true;
-        ShowInput("接続しています…", "Windows の確認画面が出たら、機器名を確認してください。");
+        ShowInput(target.Paired ? "キーボードをつなぎ直しています…" : "接続しています…",
+            "Windows の確認画面が出たら、機器名を確認してください。");
         RefreshActions();
         try
         {
@@ -274,7 +289,13 @@ public partial class MainWindow
                 // 無効化後の再有効化が済むまで終了を待つ。途中で WaitAsync から抜けない。
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 limit.CancelAfter(TimeSpan.FromSeconds(5));
-                await Task.Run(() => bluetooth.ReconnectAsync(target, limit.Token), ct);
+                try { await Task.Run(() => bluetooth.ReconnectAsync(target, limit.Token), ct); }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    // 再有効化の途中で登録が消えた場合も、同じ再登録処理に進む。
+                    var registered = await RunBluetoothAsync(bluetooth.FindPairedKeyboardsAsync, 5, ct);
+                    if (registered.Any(target.SameDevice)) throw;
+                }
             }
             else
             {

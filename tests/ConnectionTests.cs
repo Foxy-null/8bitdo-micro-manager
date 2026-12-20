@@ -57,7 +57,9 @@ static partial class Program
         public List<string> Connections = [];
         public List<string> Pairings = [];
         public List<string> Restarts = [];
+        public MicroCandidate? SearchTarget;
         public TaskCompletionSource? Restart;
+        public Task<MicroCandidate[]>? RegistrationScan;
         public TaskCompletionSource<MicroCandidate[]>? Delayed;
         public TaskCompletionSource<DevicePairingResultStatus>? Pairing;
         public TaskCompletionSource<MicroCandidate[]>? SettingsScan;
@@ -85,10 +87,11 @@ static partial class Program
         }
 
         public Task<MicroCandidate[]> FindPairedKeyboardsAsync(CancellationToken ct) =>
-            Task.FromResult(Keys.Where(k => k.Paired).ToArray());
+            RegistrationScan ?? Task.FromResult(Keys.Where(k => k.Paired).ToArray());
 
         public Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct, MicroCandidate? reconnect = null)
         {
+            SearchTarget = reconnect;
             Interlocked.Increment(ref KeyboardScans);
             count.Report(Keys.Count(k => k.Present));
             return Delayed?.Task ?? Task.FromResult(Keys);
@@ -439,33 +442,60 @@ static partial class Program
             && !(fresh with { Connected = true }).RespondedSince(a) && !(fresh with { Present = false }).RespondedSince(a),
             "require a new response with valid signal from the exact offline registration");
 
-        var radio = new TestBluetooth { Failure = false, Settings = settings, Keys = [a], Restart = new() };
+        var radio = new TestBluetooth { Failure = false, Settings = settings, Keys = [a] };
         var w = OpenWindow(store, radio);
         w.Width = w.MinWidth;
         Tick(w);
         Click(w.UseHere);
         Until(() => w.InputAction.IsVisible);
-        Check(FitsHeader(w) && w.InputDetail.Text.Contains("登録が消える") && radio.Restarts.Count == 0,
-            "registration risk fits the header before any change");
+        Check(radio.KeyboardScans == 2 && radio.Restarts.Count == 0 && w.InputAction.Content.Equals("もう一度"),
+            "reject a stale response without a reconnect prompt");
         Click(w.Later);
-        Tick(w);
-        Check(w.UseHere.IsVisible && radio.KeyboardScans == 1 && radio.Restarts.Count == 0, "later keeps this device intact");
+        w.Close();
 
-        Click(w.UseHere);
-        Until(() => w.InputAction.IsVisible);
-        Click(w.InputAction);
-        Until(() => w.InputAction.IsVisible);
-        Check(radio.Restarts.Count == 0 && w.InputAction.Content.Equals("もう一度"), "ignore stale reply after confirmation");
-        Click(w.InputAction);
-        Until(() => w.InputAction.IsVisible);
-        radio.Keys = [fresh];
-        Click(w.InputAction);
-        Until(() => radio.Restarts.Count == 1);
-        Check(w.Board.IsEnabled && !w.SyncButton.IsEnabled && !w.Shade.IsVisible, "only conflicting writes wait for restart");
+        void DiscoverRegistered(MicroCandidate response)
+        {
+            radio = new TestBluetooth { Failure = false, Settings = settings, Keys = [a], Restart = new(), Delayed = new() };
+            w = OpenWindow(store, radio);
+            w.Width = w.MinWidth;
+            Tick(w);
+            Click(w.UseHere);
+            Until(() => w.InputDetail.Text.Contains("ほかの"));
+            var first = radio.Delayed;
+            radio.Delayed = null;
+            radio.Keys = [response];
+            first.SetResult([a]);
+        }
+
+        void StartReconnect()
+        {
+            DiscoverRegistered(fresh);
+            Until(() => radio.Restarts.Count == 1);
+        }
+
+        DiscoverRegistered(TestBluetooth.KeyboardA);
+        Until(() => radio.Pairings.Count == 1 && w.Later.IsVisible);
+        Tick(w);
+        Check(radio.Pairings.SequenceEqual([a.Id]) && radio.Restarts.Count == 0 && radio.KeyboardScans == 2,
+            "registration lost before restart goes directly to pairing once");
+        w.Close();
+
+        StartReconnect();
+        Check(FitsHeader(w) && !w.InputAction.IsVisible && w.Board.IsEnabled && !w.SyncButton.IsEnabled &&
+            !w.Shade.IsVisible, "a fresh response starts one restart without prompting or blocking edits");
         w.Close();
         Check(w.IsLoaded, "cannot shut down while the service is being restored");
-        radio.Restart.SetResult();
+        var duringRestart = new TaskCompletionSource<MicroCandidate[]>();
+        radio.RegistrationScan = duringRestart.Task;
+        var pending = w.CheckKeyboardAsync();
+        radio.Restart!.SetResult();
         Until(() => w.Later.IsVisible);
+        duringRestart.SetResult([]);
+        Until(() => pending.IsCompleted);
+        radio.RegistrationScan = null;
+        Tick(w);
+        Check(radio.KeyboardScans == 2 && !w.InputAction.IsVisible,
+            "a late empty registration list from during restart cannot trigger re-pairing");
         radio.Keys = [fresh with { HasKeyboard = true }];
         Tick(w);
         Check(w.InputGuide.IsVisible && radio.Restarts.Count == 1, "HID interface without a connection is not ready");
@@ -476,28 +506,79 @@ static partial class Program
         Tick(w);
         Until(() => w.UseHere.IsVisible);
         Check(w.InputLabel.Text == "このPCで入力できます" && radio.Restarts.SequenceEqual([a.Id]) &&
-            radio.Pairings.Count == 0 && radio.Controller!.Writes == 0, "one confirmed restart and no implicit sync");
+            radio.Pairings.Count == 0 && radio.Controller!.Writes == 0, "automatic restart without pairing or implicit sync");
         w.Close();
 
-        radio = new TestBluetooth { Failure = false, Settings = settings, Keys = [a] };
-        w = OpenWindow(store, radio);
-        Tick(w);
-        Click(w.UseHere);
-        Until(() => w.InputAction.IsVisible);
-        radio.Keys = [fresh];
-        Click(w.InputAction);
-        Until(() => radio.Restarts.Count == 1 && w.Later.IsVisible);
-        radio.Keys = [TestBluetooth.KeyboardB];
-        Tick(w);
-        Until(() => w.InputAction.IsVisible);
-        Check(w.InputAction.Content.Equals("登録し直す") && radio.Pairings.Count == 0, "offer recovery after lost registration");
-        Click(w.InputAction);
-        Until(() => w.InputAction.IsVisible);
-        Check(radio.Pairings.Count == 0 && radio.Restarts.Count == 1, "do not recover using a different nearby keyboard");
+        StartReconnect();
+        radio.Restart!.SetResult();
+        Until(() => w.Later.IsVisible);
+        radio.Delayed = new();
         radio.Keys = [TestBluetooth.KeyboardB, TestBluetooth.KeyboardA];
-        Click(w.InputAction);
+        Tick(w);
+        Until(() => radio.KeyboardScans == 3);
+        Check(radio.SearchTarget == a && FitsHeader(w) && w.InputTitle.Text.Contains("再登録") && !w.InputAction.IsVisible &&
+            w.Later.IsVisible && radio.Pairings.Count == 0, "lost registration starts a cancellable search without prompting");
+        radio.Delayed.SetResult(radio.Keys);
         Until(() => radio.Pairings.Count == 1);
-        Check(radio.Pairings.SequenceEqual([a.Id]) && radio.Restarts.Count == 1, "restore only the same keyboard without another restart");
+        Tick(w);
+        Tick(w);
+        Check(radio.Pairings.SequenceEqual([a.Id]) && radio.Restarts.Count == 1 && radio.KeyboardScans == 3,
+            "restore only the same keyboard once even if Windows is slow to register it");
+        radio.Keys = [fresh with { Connected = true, HasKeyboard = true }];
+        Tick(w);
+        Until(() => w.UseHere.IsVisible);
+        Check(w.InputLabel.Text == "このPCで入力できます" && radio.Controller!.Writes == 0,
+            "automatic re-pair finishes on a matching keyboard without syncing settings");
+        w.Close();
+
+        StartReconnect();
+        radio.Keys = [TestBluetooth.KeyboardB, TestBluetooth.KeyboardA with { Address = "000000000001" },
+            TestBluetooth.KeyboardA with { Id = "other" }, TestBluetooth.KeyboardA with { CanPair = false }];
+        radio.Restart!.SetResult();
+        Until(() => w.InputAction.IsVisible);
+        Check(w.InputAction.Content.Equals("もう一度") && radio.Pairings.Count == 0 && radio.Restarts.Count == 1,
+            "never restore another keyboard, a mismatched address, or an ineligible device");
+        Click(w.Later);
+        w.Close();
+
+        StartReconnect();
+        radio.Keys = [TestBluetooth.KeyboardA];
+        radio.Result = DevicePairingResultStatus.PairingCanceled;
+        radio.Restart!.SetException(new IOException("registration disappeared during HID restart"));
+        Until(() => w.UseHere.IsVisible);
+        Tick(w);
+        Check(radio.Pairings.SequenceEqual([a.Id]) && radio.Restarts.Count == 1 && radio.KeyboardScans == 3,
+            "recover from lost registration during an error, then respect Windows cancellation");
+        w.Close();
+
+        StartReconnect();
+        radio.Restart!.SetException(new IOException("registration still exists"));
+        Until(() => w.InputAction.IsVisible);
+        Check(radio.KeyboardScans == 2 && radio.Pairings.Count == 0 && w.InputDetail.Text.Contains("still exists"),
+            "restart failure alone does not justify a new registration");
+        w.Close();
+
+        StartReconnect();
+        radio.Delayed = new();
+        radio.Keys = [];
+        radio.Restart!.SetResult();
+        Until(() => radio.KeyboardScans == 3);
+        radio.Delayed.SetResult([fresh]);
+        Until(() => w.InputAction.IsVisible);
+        Check(radio.Restarts.Count == 1 && radio.Pairings.Count == 0 && radio.KeyboardScans == 3,
+            "a returning registration cannot start another service restart");
+        w.Close();
+
+        StartReconnect();
+        radio.Delayed = new();
+        radio.Keys = [];
+        radio.Restart!.SetResult();
+        Until(() => radio.KeyboardScans == 3);
+        Click(w.Later);
+        radio.Delayed.SetResult([TestBluetooth.KeyboardA]);
+        Tick(w);
+        Check(w.UseHere.IsVisible && radio.Restarts.Count == 1 && radio.Pairings.Count == 0,
+            "later cancels recovery even if the matching keyboard appears afterwards");
         w.Close();
     }
 
