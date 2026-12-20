@@ -157,7 +157,7 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
     public async Task<MicroCandidate[]> FindKeyboardsAsync(IProgress<int> count, CancellationToken ct, MicroCandidate? reconnect = null)
     {
         var paired = await FindPairedKeyboardsAsync(ct);
-        if (reconnect != null && !paired.Any(k => k.SameDevice(reconnect) && !k.Connected && !k.HasKeyboard))
+        if (reconnect != null && paired.Any(k => k.SameDevice(reconnect) && (k.Connected || k.HasKeyboard)))
             return [];
         var watcher = CreateKeyboardWatcher();
         var completion = new TaskCompletionSource<MicroCandidate[]>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -176,12 +176,13 @@ internal sealed class WindowsBluetooth : IMicroBluetooth
                     else if (update == null) devices.Remove(id);
                     else if (devices.TryGetValue(id, out var known)) known.Update(update);
                     if (devices.TryGetValue(id, out var info) && Keyboard(info) is { Present: true } item &&
+                        (reconnect == null || reconnect.SameDevice(item)) &&
                         (item.Paired ? paired.Any(item.RespondedSince) && BluetoothDeviceId.FromId(id).IsClassicDevice
-                                     : reconnect == null && item.CanPair))
+                                     : item.CanPair))
                     {
                         matches[id] = item;
-                        // 確認後は指定した 1 台の新しい応答だけを待つ。
-                        if (reconnect != null && item.SameDevice(reconnect)) completion.TrySetResult([item]);
+                        // 再接続・再登録では対象が決まっているので、ほかの機器の列挙を待たない。
+                        if (reconnect != null) completion.TrySetResult([item]);
                     }
                     else matches.Remove(id);
                     int now = matches.Count;
